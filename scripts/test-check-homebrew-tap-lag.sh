@@ -10,7 +10,7 @@ if [ ! -f "$check_script" ]; then
   exit 1
 fi
 
-for tool in jq date sed; do
+for tool in perl date sed; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     printf 'FAIL: required tool not found on PATH: %s\n' "$tool" >&2
     exit 1
@@ -27,47 +27,72 @@ cat > "${stub_bin}/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 4 ] || [ "$1" != "-fsSL" ] || [ "$2" != "-H" ]; then
-  printf 'STUB_CURL_ERROR: unexpected curl invocation:' >&2
-  printf ' %q' "$@" >&2
-  printf '\n' >&2
-  exit 99
+if [ "$#" -eq 6 ] \
+  && [ "$1" = "-fsS" ] \
+  && [ "$2" = "-o" ] \
+  && [ "$3" = "/dev/null" ] \
+  && [ "$4" = "-w" ] \
+  && [ "$5" = "%{redirect_url}" ] \
+  && [ "$6" = "https://github.com/peasant-labs/peasant/releases/latest" ]; then
+  if [ "${STUB_REDIRECT_FAIL:-0}" = "1" ]; then
+    printf 'curl: (22) The requested URL returned error: 500\n' >&2
+    exit 22
+  fi
+  printf '%s' "${STUB_REDIRECT_URL}"
+  exit 0
 fi
 
-header="$3"
-url="$4"
+if [ "$#" -eq 2 ] && [ "$1" = "-fsSL" ]; then
+  case "$2" in
+    https://github.com/peasant-labs/peasant/releases.atom)
+      if [ "${STUB_ATOM_FAIL:-0}" = "1" ]; then
+        printf 'curl: (22) The requested URL returned error: 503\n' >&2
+        exit 22
+      fi
+      cat "${STUB_ATOM_FILE}"
+      exit 0
+      ;;
+    https://raw.githubusercontent.com/peasant-labs/homebrew-tap/main/Casks/peasant.rb)
+      if [ "${STUB_CASK_FAIL:-0}" = "1" ]; then
+        printf 'curl: (22) The requested URL returned error: 404\n' >&2
+        exit 22
+      fi
+      cat "${STUB_CASK_FILE}"
+      exit 0
+      ;;
+  esac
+fi
 
-case "${header}|${url}" in
-  "Accept: application/vnd.github+json|https://api.github.com/repos/peasant-labs/peasant/releases/latest")
-    if [ "${STUB_RELEASE_FAIL:-0}" = "1" ]; then
-      printf 'curl: (22) The requested URL returned error: 500\n' >&2
-      exit 22
-    fi
-    cat "${STUB_RELEASE_FILE}"
-    ;;
-  "Accept: application/vnd.github.raw|https://api.github.com/repos/peasant-labs/homebrew-tap/contents/Casks/peasant.rb")
-    if [ "${STUB_CASK_FAIL:-0}" = "1" ]; then
-      printf 'curl: (22) The requested URL returned error: 404\n' >&2
-      exit 22
-    fi
-    cat "${STUB_CASK_FILE}"
-    ;;
-  *)
-    printf 'STUB_CURL_ERROR: unexpected header/url: %s | %s\n' "$header" "$url" >&2
-    exit 99
-    ;;
-esac
+printf 'STUB_CURL_ERROR: unexpected curl invocation:' >&2
+printf ' %q' "$@" >&2
+printf '\n' >&2
+exit 99
 EOF
 chmod +x "${stub_bin}/curl"
 
-write_release_json() {
+write_atom_feed() {
   local out_file="$1"
   local tag="$2"
-  local published_at="$3"
-  jq -n \
-    --arg tag "$tag" \
-    --arg published_at "$published_at" \
-    '{tag_name: $tag, published_at: $published_at, draft: false, prerelease: false}' > "$out_file"
+  local updated="$3"
+  cat > "$out_file" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>tag:github.com,2008:https://github.com/peasant-labs/peasant/releases</id>
+  <updated>${updated}</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/1321556788/${tag}</id>
+    <updated>${updated}</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/peasant-labs/peasant/releases/tag/${tag}"/>
+    <title>${tag}</title>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1321556788/v0.18.0</id>
+    <updated>2023-11-10T00:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/peasant-labs/peasant/releases/tag/v0.18.0"/>
+    <title>v0.18.0</title>
+  </entry>
+</feed>
+EOF
 }
 
 assert_contains() {
@@ -125,15 +150,18 @@ run_case() {
 
 published_at="2023-11-14T22:13:20Z" # epoch 1700000000
 now_within_grace="1700001800"       # +30 minutes
+now_before_boundary="1700003599"    # +59m59s (1s before grace boundary)
+now_at_boundary="1700003600"        # +60m00s (exactly at grace boundary)
 now_lagging="1700007200"            # +120 minutes
 
 # 1. current (exit 0)
 case_dir="${tmp_root}/current"
 mkdir -p "$case_dir"
-export STUB_RELEASE_FAIL=0 STUB_CASK_FAIL=0
-export STUB_RELEASE_FILE="${case_dir}/release.json"
+export STUB_REDIRECT_FAIL=0 STUB_ATOM_FAIL=0 STUB_CASK_FAIL=0
+export STUB_REDIRECT_URL="https://github.com/peasant-labs/peasant/releases/tag/v0.18.2"
+export STUB_ATOM_FILE="${case_dir}/releases.atom"
 export STUB_CASK_FILE="${case_dir}/peasant.rb"
-write_release_json "$STUB_RELEASE_FILE" "v0.18.2" "$published_at"
+write_atom_feed "$STUB_ATOM_FILE" "v0.18.2" "$published_at"
 printf 'cask "peasant" do\n  version "0.18.2"\nend\n' > "$STUB_CASK_FILE"
 run_case "current" 0 "$now_lagging"
 assert_contains "${case_dir}/stdout" "outcome=current source=0.18.2 tap=0.18.2" "current"
@@ -143,21 +171,43 @@ assert_contains "${case_dir}/summary.md" "current" "current"
 # 2. within-grace (exit 0)
 case_dir="${tmp_root}/within_grace"
 mkdir -p "$case_dir"
-export STUB_RELEASE_FILE="${case_dir}/release.json"
+export STUB_ATOM_FILE="${case_dir}/releases.atom"
 export STUB_CASK_FILE="${case_dir}/peasant.rb"
-write_release_json "$STUB_RELEASE_FILE" "v0.18.2" "$published_at"
+write_atom_feed "$STUB_ATOM_FILE" "v0.18.2" "$published_at"
 printf 'cask "peasant" do\n  version "0.18.1"\nend\n' > "$STUB_CASK_FILE"
 run_case "within_grace" 0 "$now_within_grace"
 assert_contains "${case_dir}/stdout" "outcome=within-grace source=0.18.2 tap=0.18.1" "within_grace"
 assert_line_count "${case_dir}/summary.md" 1 "within_grace"
 assert_contains "${case_dir}/summary.md" "within-grace" "within_grace"
 
-# 3. lagging (exit 1, ::error:: with versions, release time, lag, fix)
+# 3. one second before grace boundary (within-grace, exit 0)
+case_dir="${tmp_root}/before_grace_boundary"
+mkdir -p "$case_dir"
+export STUB_ATOM_FILE="${case_dir}/releases.atom"
+export STUB_CASK_FILE="${case_dir}/peasant.rb"
+write_atom_feed "$STUB_ATOM_FILE" "v0.18.2" "$published_at"
+printf 'cask "peasant" do\n  version "0.18.1"\nend\n' > "$STUB_CASK_FILE"
+run_case "before_grace_boundary" 0 "$now_before_boundary"
+assert_contains "${case_dir}/stdout" "outcome=within-grace source=0.18.2 tap=0.18.1" "before_grace_boundary"
+
+# 4. exactly at grace boundary (lagging, exit 1)
+case_dir="${tmp_root}/at_grace_boundary"
+mkdir -p "$case_dir"
+export STUB_ATOM_FILE="${case_dir}/releases.atom"
+export STUB_CASK_FILE="${case_dir}/peasant.rb"
+write_atom_feed "$STUB_ATOM_FILE" "v0.18.2" "$published_at"
+printf 'cask "peasant" do\n  version "0.18.1"\nend\n' > "$STUB_CASK_FILE"
+run_case "at_grace_boundary" 1 "$now_at_boundary"
+assert_contains "${case_dir}/stdout" "::error::" "at_grace_boundary"
+assert_contains "${case_dir}/stdout" "lag=60m" "at_grace_boundary"
+assert_contains "${case_dir}/stdout" "outcome=lagging" "at_grace_boundary"
+
+# 5. lagging (exit 1, ::error:: with versions, release time, lag, fix)
 case_dir="${tmp_root}/lagging"
 mkdir -p "$case_dir"
-export STUB_RELEASE_FILE="${case_dir}/release.json"
+export STUB_ATOM_FILE="${case_dir}/releases.atom"
 export STUB_CASK_FILE="${case_dir}/peasant.rb"
-write_release_json "$STUB_RELEASE_FILE" "v0.18.2" "$published_at"
+write_atom_feed "$STUB_ATOM_FILE" "v0.18.2" "$published_at"
 printf 'cask "peasant" do\n  version "0.18.1"\nend\n' > "$STUB_CASK_FILE"
 run_case "lagging" 1 "$now_lagging"
 assert_contains "${case_dir}/stdout" "::error::" "lagging"
@@ -169,49 +219,92 @@ assert_contains "${case_dir}/stdout" "publish-cask" "lagging"
 assert_line_count "${case_dir}/summary.md" 1 "lagging"
 assert_contains "${case_dir}/summary.md" "lagging" "lagging"
 
-# 4. malformed tap version (exit 2)
+# 6. redirect is not a release tag (fail closed, exit 2)
+case_dir="${tmp_root}/redirect_not_tag"
+mkdir -p "$case_dir"
+export STUB_REDIRECT_URL="https://github.com/peasant-labs/peasant/releases"
+run_case "redirect_not_tag" 2 "$now_lagging"
+assert_contains "${case_dir}/stdout" "::error::redirect target" "redirect_not_tag"
+
+# 7. empty redirect (fail closed, exit 2)
+case_dir="${tmp_root}/redirect_empty"
+mkdir -p "$case_dir"
+export STUB_REDIRECT_URL=""
+run_case "redirect_empty" 2 "$now_lagging"
+assert_contains "${case_dir}/stdout" "::error::redirect target" "redirect_empty"
+
+# 8. malformed source tag in redirect (fail closed, exit 2)
+case_dir="${tmp_root}/malformed_source"
+mkdir -p "$case_dir"
+export STUB_REDIRECT_URL="https://github.com/peasant-labs/peasant/releases/tag/v0.18.2-alpha.1"
+run_case "malformed_source" 2 "$now_lagging"
+assert_contains "${case_dir}/stdout" "::error::malformed or non-final release tag" "malformed_source"
+
+# 9. tag missing from atom feed (fail closed, exit 2)
+case_dir="${tmp_root}/missing_from_atom"
+mkdir -p "$case_dir"
+export STUB_REDIRECT_URL="https://github.com/peasant-labs/peasant/releases/tag/v0.18.2"
+export STUB_ATOM_FILE="${case_dir}/releases.atom"
+export STUB_CASK_FILE="${case_dir}/peasant.rb"
+write_atom_feed "$STUB_ATOM_FILE" "v0.18.1" "$published_at"
+printf 'cask "peasant" do\n  version "0.18.1"\nend\n' > "$STUB_CASK_FILE"
+run_case "missing_from_atom" 2 "$now_lagging"
+assert_contains "${case_dir}/stdout" "::error::release tag v0.18.2 was not found" "missing_from_atom"
+
+# 10. malformed updated timestamp in atom feed (fail closed, exit 2)
+case_dir="${tmp_root}/malformed_updated"
+mkdir -p "$case_dir"
+export STUB_REDIRECT_URL="https://github.com/peasant-labs/peasant/releases/tag/v0.18.2"
+export STUB_ATOM_FILE="${case_dir}/releases.atom"
+export STUB_CASK_FILE="${case_dir}/peasant.rb"
+write_atom_feed "$STUB_ATOM_FILE" "v0.18.2" "not-a-timestamp"
+printf 'cask "peasant" do\n  version "0.18.1"\nend\n' > "$STUB_CASK_FILE"
+run_case "malformed_updated" 2 "$now_lagging"
+assert_contains "${case_dir}/stdout" "::error::malformed or unparseable <updated> timestamp" "malformed_updated"
+
+# 11. malformed tap version (fail closed, exit 2)
 case_dir="${tmp_root}/malformed_tap"
 mkdir -p "$case_dir"
-export STUB_RELEASE_FILE="${case_dir}/release.json"
+export STUB_REDIRECT_URL="https://github.com/peasant-labs/peasant/releases/tag/v0.18.2"
+export STUB_ATOM_FILE="${case_dir}/releases.atom"
 export STUB_CASK_FILE="${case_dir}/peasant.rb"
-write_release_json "$STUB_RELEASE_FILE" "v0.18.2" "$published_at"
+write_atom_feed "$STUB_ATOM_FILE" "v0.18.2" "$published_at"
 printf 'cask "peasant" do\n  version "0.18.2-rc.1"\nend\n' > "$STUB_CASK_FILE"
 run_case "malformed_tap" 2 "$now_lagging"
 assert_contains "${case_dir}/stdout" "::error::malformed or non-final semver version" "malformed_tap"
 
-# 5. missing tap version line (exit 2)
+# 12. missing tap version line (fail closed, exit 2)
 case_dir="${tmp_root}/missing_tap_version"
 mkdir -p "$case_dir"
-export STUB_RELEASE_FILE="${case_dir}/release.json"
+export STUB_ATOM_FILE="${case_dir}/releases.atom"
 export STUB_CASK_FILE="${case_dir}/peasant.rb"
-write_release_json "$STUB_RELEASE_FILE" "v0.18.2" "$published_at"
+write_atom_feed "$STUB_ATOM_FILE" "v0.18.2" "$published_at"
 printf 'cask "peasant" do\n  name "Peasant"\nend\n' > "$STUB_CASK_FILE"
 run_case "missing_tap_version" 2 "$now_lagging"
 assert_contains "${case_dir}/stdout" "::error::expected exactly 1 version line" "missing_tap_version"
 
-# 6. malformed source version (exit 2)
-case_dir="${tmp_root}/malformed_source"
+# 13. fetch failure on releases/latest redirect (exit 2)
+case_dir="${tmp_root}/fetch_fail_redirect"
 mkdir -p "$case_dir"
-export STUB_RELEASE_FILE="${case_dir}/release.json"
-export STUB_CASK_FILE="${case_dir}/peasant.rb"
-write_release_json "$STUB_RELEASE_FILE" "v0.18.2-alpha.1" "$published_at"
-printf 'cask "peasant" do\n  version "0.18.1"\nend\n' > "$STUB_CASK_FILE"
-run_case "malformed_source" 2 "$now_lagging"
-assert_contains "${case_dir}/stdout" "::error::malformed or non-final release tag" "malformed_source"
+export STUB_REDIRECT_FAIL=1 STUB_ATOM_FAIL=0 STUB_CASK_FAIL=0
+run_case "fetch_fail_redirect" 2 "$now_lagging"
+assert_contains "${case_dir}/stdout" "::error::failed to fetch latest release redirect" "fetch_fail_redirect"
 
-# 7. fetch failure on releases/latest (exit 2)
-case_dir="${tmp_root}/fetch_fail_release"
+# 14. fetch failure on releases.atom (exit 2)
+case_dir="${tmp_root}/fetch_fail_atom"
 mkdir -p "$case_dir"
-export STUB_RELEASE_FAIL=1 STUB_CASK_FAIL=0
-run_case "fetch_fail_release" 2 "$now_lagging"
-assert_contains "${case_dir}/stdout" "::error::failed to fetch latest release" "fetch_fail_release"
+export STUB_REDIRECT_FAIL=0 STUB_ATOM_FAIL=1 STUB_CASK_FAIL=0
+export STUB_REDIRECT_URL="https://github.com/peasant-labs/peasant/releases/tag/v0.18.2"
+run_case "fetch_fail_atom" 2 "$now_lagging"
+assert_contains "${case_dir}/stdout" "::error::failed to fetch release feed" "fetch_fail_atom"
 
-# 8. fetch failure on Casks/peasant.rb (exit 2)
+# 15. fetch failure on Casks/peasant.rb (exit 2)
 case_dir="${tmp_root}/fetch_fail_cask"
 mkdir -p "$case_dir"
-export STUB_RELEASE_FAIL=0 STUB_CASK_FAIL=1
-export STUB_RELEASE_FILE="${case_dir}/release.json"
-write_release_json "$STUB_RELEASE_FILE" "v0.18.2" "$published_at"
+export STUB_REDIRECT_FAIL=0 STUB_ATOM_FAIL=0 STUB_CASK_FAIL=1
+export STUB_REDIRECT_URL="https://github.com/peasant-labs/peasant/releases/tag/v0.18.2"
+export STUB_ATOM_FILE="${case_dir}/releases.atom"
+write_atom_feed "$STUB_ATOM_FILE" "v0.18.2" "$published_at"
 run_case "fetch_fail_cask" 2 "$now_lagging"
 assert_contains "${case_dir}/stdout" "::error::failed to fetch Casks/peasant.rb" "fetch_fail_cask"
 
