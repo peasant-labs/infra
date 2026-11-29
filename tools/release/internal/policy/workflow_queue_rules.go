@@ -16,26 +16,31 @@ import (
 // and token-minting jobs check the ref first.
 
 // checkTitleGuard (title-guard-no-early-success) fails the policy when no
-// required entry is marked as the guard, and otherwise requires the guard
-// workflow's guard job to carry no job-level if and no continue-on-error. The
-// guard workflow must never read the pull-request action or the changed-file
-// list: a body edit does not change the head commit, so a run that ends green
-// without checking would replace a red run. The event name may be tested in a
-// step-level if and in the concurrency expression (to scope cancellation to
-// pull_request); anywhere else, and any read of the event file, is rejected.
+// required entry declares a guard (either guard: true on its own entry or
+// guard_job on a required aggregator), and otherwise holds every declared guard
+// to the no-early-success invariants: no job-level if, no continue-on-error key
+// at the job or on any step, pull_request types including edited, no read of
+// the pull-request action, changed-file list, or event file, and no event_name
+// test outside step-level ifs and concurrency. When a guard lives inside an
+// aggregator's workflow (guard_job), the aggregator must also need it, carry no
+// continue-on-error, and enforce its success as its first unconditional step.
 func (c *queueChecker) checkTitleGuard() {
-	var guards []RequiredContext
+	var standalone []RequiredContext
+	var gated []RequiredContext
 	for _, req := range c.policy.Queue.Required {
 		if req.Guard {
-			guards = append(guards, req)
+			standalone = append(standalone, req)
+		}
+		if req.GuardJob != "" {
+			gated = append(gated, req)
 		}
 	}
-	if len(guards) == 0 {
+	if len(standalone) == 0 && len(gated) == 0 {
 		c.emit(QueueRuleTitleGuard, "", "",
-			"the policy names no guard entry during merge-queue policy validation. Mark the title-guard required context with guard: true so one workflow runs the full check on every event with no early exit")
+			"the policy names no guard entry during merge-queue policy validation. Mark the title-guard required context with guard: true, or set guard_job on a required aggregator entry, so one workflow runs the full check on every event with no early exit")
 		return
 	}
-	for _, req := range guards {
+	for _, req := range standalone {
 		doc := c.needFile(QueueRuleTitleGuard, req.Workflow)
 		if doc == nil {
 			continue
@@ -75,6 +80,9 @@ func (c *queueChecker) checkTitleGuard() {
 			c.emit(QueueRuleTitleGuard, req.Workflow, req.Job,
 				"the guard workflow tests github.event_name in "+name+" during merge-queue policy validation. Test the event name only in a step-level if or in the concurrency expression")
 		}
+	}
+	for _, req := range gated {
+		c.checkGatedTitleGuard(req)
 	}
 }
 

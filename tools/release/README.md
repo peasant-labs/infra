@@ -313,9 +313,14 @@ queue:
 Inheritance reads exactly one aggregator context per repository, the one
 `inherit_verdict.context` names; it must be a required entry marked
 `aggregator: true`. Peasant and schema each have a single `merge-gate`
-aggregator and fit. Fairtrade's queue requires `lib` beside its `gates`
-aggregator, so it needs `gates` to cover `lib` (a single aggregator) or a
-later list form of `inherit_verdict` before it can opt in.
+aggregator and fit. A repository that exposes a single required aggregator
+context without a separate `guard: true` context sets `guard_job: <job>` on
+the aggregator entry: the named guard job must be defined inline in the same
+workflow (not a reusable `uses:` job), carry no job-level `if` or
+`continue-on-error`, run `release-intent classify` and `release-intent
+check-title` on every `pull_request` (including `edited`) and `merge_group`
+event, and be directly needed and enforced (`test "${VAR}" = "success"`) as
+the aggregator's first unconditional step.
 
 The command lists the base commit's check runs (`filter=all`, paginated) and
 accepts only the aggregator context from the `github-actions` app, on the one
