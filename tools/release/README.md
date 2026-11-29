@@ -486,36 +486,22 @@ policy therefore requires the workflow or the publish job to set
    run reads the release back by id: if the readback fails, it preserves the
    readback error and prints no deletion advice; if the release is no longer a
    draft, it prints no deletion advice; only when the readback confirms it is
-   still a draft does it name the by-id delete command after verification.
-   Automatic draft cleanup (`DeleteOwn`, including asset-by-asset fallback when
-   a large draft delete times out with 502) is enabled only for `--rehearse` on
-   a never-pushed `rehearsal-*` tag, and still confirms draft status before
-   each delete, preserves readback errors, and prints no deletion advice when
-   status is unconfirmed or published.
+   still a draft does it name the by-id delete command after verification; a
+   leftover draft is deleted by id by a maintainer.
 
-Exit 0 prints `release_id=` and `state=` (`published`, `already-published`,
-`rehearsed`); exit 2 is a typed rejection with `error=` and the six-part
-diagnostic; exit 1 is a usage, API or transport failure, with `release_id=` on
-stdout once a draft exists. The lines are appended to `GITHUB_OUTPUT` too.
+Exit 0 prints `release_id=` and `state=` (`published`, `already-published`);
+exit 2 is a typed rejection with `error=` and the six-part diagnostic; exit 1
+is a usage, API or transport failure, with `release_id=` on stdout once a draft
+exists. The lines are appended to `GITHUB_OUTPUT` too.
 
 **The writer** (`cmd/release-intent/githubwriter.go`) maps every request to a
 closed allow-list before sending it: list releases, read the tag's ref,
-create a release, upload an asset, read a release, list its assets, update a
-release, delete a release, and delete an asset, all on `--repo` and its
-`--tag`. Update, upload and delete name only a release this run created, and
-asset delete only an asset listed on such a release. Anything else is refused
-as a programming error. The API base is `https://api.github.com` (uploads to
-`https://uploads.github.com`) or, for tests, a plain-http loopback server; a
-response over 32 MiB is an error; a redirect is never followed (it is a
-status error), so no request bypasses the allow-list; the token travels only
-in the `Authorization` header and is never printed. Release and asset deletes
-are refused for real releases and permitted only in `--rehearse` mode after the
-read-back found the release still a draft.
-
-**Rehearsal.** `--rehearse` runs steps 1-2, refuses unless the tag starts with
-`rehearsal-` and neither a release nor a ref exists for it
-(`rehearsal-refused`), then creates, uploads and verifies a draft and deletes
-it by id; it never publishes, and prints `state=rehearsed`. It proves GitHub's
-real draft semantics at full scale from a maintainer's machine, and the
-workflow policy refuses it. Remove it once schema and peasant have each
-published one release through the command.
+create a release, upload an asset, read a release, list its assets, and update a
+release, all on `--repo` and its `--tag`. Update and upload name only a release
+this run created. Anything else is refused as a programming error. The API base
+is `https://api.github.com` (uploads to `https://uploads.github.com`) or, for
+tests, a plain-http loopback server; a response over 32 MiB is an error; a
+redirect is never followed (it is a status error), so no request bypasses the
+allow-list; the token travels only in the `Authorization` header and is never
+printed. The writer has no delete endpoint; a leftover draft is deleted by id by
+a maintainer.

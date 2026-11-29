@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/peasant-labs/infra/tools/release/internal/intent"
 	"github.com/peasant-labs/infra/tools/release/internal/testcase"
@@ -59,13 +57,6 @@ type publishFaults struct {
 	Corrupt    string `yaml:"corrupt"`
 	Drop       string `yaml:"drop"`
 	Extra      string `yaml:"extra"`
-	// DeleteStatus answers every delete with this status instead of 204;
-	// DeleteRemoves still removes the release first.
-	DeleteStatus  int  `yaml:"delete_status"`
-	DeleteRemoves bool `yaml:"delete_removes"`
-	// DeleteTimesOutWithAssets answers 502 to the delete of a release that
-	// still has assets, as GitHub did for a 352-asset draft.
-	DeleteTimesOutWithAssets bool `yaml:"delete_times_out_with_assets"`
 	// PublishOnUpload publishes the release, as another actor would, once
 	// this asset's upload lands.
 	PublishOnUpload string `yaml:"publish_on_upload"`
@@ -78,9 +69,6 @@ type publishFaults struct {
 	// DigestNullReads reports every asset's digest as null on the first N
 	// asset listings of a release this run created.
 	DigestNullReads int `yaml:"digest_null_reads"`
-	// PublishAfterAssetDeletes flips the release to published after N
-	// individual asset deletions.
-	PublishAfterAssetDeletes int `yaml:"publish_after_asset_deletes"`
 	// ReadReleaseFailFromRead answers GET /releases/<id> with
 	// ReadReleaseFailStatus starting at the Nth read of that release.
 	ReadReleaseFailFromRead int `yaml:"read_release_fail_from_read"`
@@ -121,7 +109,6 @@ type publishCase struct {
 		Prerelease       string        `yaml:"prerelease"`
 		Latest           string        `yaml:"latest"`
 		RequireImmutable bool          `yaml:"require_immutable"`
-		Rehearse         bool          `yaml:"rehearse"`
 		Server           publishServer `yaml:"server"`
 	} `yaml:"input"`
 	Expected struct {
@@ -151,28 +138,14 @@ type permitCase struct {
 	Method        string  `yaml:"method"`
 	URL           string  `yaml:"url"`
 	Created       []int64 `yaml:"created"`
-	Confirmed     []int64 `yaml:"confirmed"`
-	OwnAssets     []int64 `yaml:"own_assets"`
-	AllowDelete   bool    `yaml:"allow_delete"`
 	Call          string  `yaml:"call"`
 	ErrorContains string  `yaml:"error_contains"`
-}
-
-// deleteCase drives DeleteOwn in process with a counting sleep.
-type deleteCase struct {
-	Name          string        `yaml:"name"`
-	Faults        publishFaults `yaml:"faults"`
-	Deleted       bool          `yaml:"deleted"`
-	Sleeps        int           `yaml:"sleeps"`
-	Unconfirmed   bool          `yaml:"unconfirmed"`
-	ErrorContains string        `yaml:"error_contains"`
 }
 
 type readStateCase struct {
 	Name         string `yaml:"name"`
 	Draft        bool   `yaml:"draft"`
 	Retained     bool   `yaml:"retained"`
-	GoneRead     bool   `yaml:"gone_read"`
 	PublishError bool   `yaml:"publish_error"`
 }
 
@@ -183,8 +156,6 @@ type publishFixture struct {
 	Cases               []publishCase      `yaml:"cases"`
 	PermitRequiredNames []string           `yaml:"permit_required_names"`
 	PermitCases         []permitCase       `yaml:"permit_cases"`
-	DeleteRequiredNames []string           `yaml:"delete_required_names"`
-	DeleteCases         []deleteCase       `yaml:"delete_cases"`
 	ReadRequiredNames   []string           `yaml:"read_required_names"`
 	ReadCases           []readStateCase    `yaml:"read_cases"`
 }
@@ -221,11 +192,6 @@ func loadPublishFixture(t *testing.T) publishFixture {
 		permitSeen[c.Name] = struct{}{}
 	}
 	checkRequiredNames(t, f.PermitRequiredNames, permitSeen, "publish-release permit fixture")
-	deleteSeen := map[string]struct{}{}
-	for _, c := range f.DeleteCases {
-		deleteSeen[c.Name] = struct{}{}
-	}
-	checkRequiredNames(t, f.DeleteRequiredNames, deleteSeen, "publish-release delete fixture")
 	readSeen := map[string]struct{}{}
 	for _, c := range f.ReadCases {
 		readSeen[c.Name] = struct{}{}
@@ -250,29 +216,20 @@ func TestPublishRelease_ReadDraftState(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w.confirmedDraft[id] = true
-			const assetID = 1
-			w.ownAssets[assetID] = id
 			api.mu.Lock()
 			api.find(id).Draft = c.Draft
 			api.mu.Unlock()
-			switch {
-			case c.PublishError:
+			if c.PublishError {
 				if err := w.Publish(id, false, true); err == nil {
 					t.Fatal("Publish unexpectedly succeeded")
 				}
-			case c.GoneRead:
-				if _, err := w.releaseGone(id); err == nil {
-					t.Fatal("releaseGone accepted a published release")
-				}
-			default:
+			} else {
 				if _, err := w.ReadRelease(id); err != nil {
 					t.Fatal(err)
 				}
 			}
-			_, assetRetained := w.ownAssets[assetID]
-			if w.created[id] != c.Retained || w.confirmedDraft[id] != c.Retained || assetRetained != c.Retained {
-				t.Fatalf("draft state retained (release/confirmation/asset) = %v/%v/%v, want %v", w.created[id], w.confirmedDraft[id], assetRetained, c.Retained)
+			if w.created[id] != c.Retained {
+				t.Fatalf("draft state retained = %v, want %v", w.created[id], c.Retained)
 			}
 		})
 	}
@@ -299,8 +256,8 @@ type fakeAsset struct {
 }
 
 // fakeReleaseServer is a stateful GitHub for one repository: releases are
-// listed newest first and paged, and creates, uploads, updates and deletes
-// change the state. Every request is logged.
+// listed newest first and paged, and creates, uploads and updates change
+// the state. Every request is logged.
 type fakeReleaseServer struct {
 	mu       sync.Mutex
 	t        *testing.T
@@ -315,7 +272,6 @@ type fakeReleaseServer struct {
 	assetReads map[int64]int
 	// releaseReads counts GET /releases/<id> calls per release.
 	releaseReads map[int64]int
-	assetDeletes int
 	requests     []string
 	server       *httptest.Server
 	// localDir is the run's asset directory, for RewriteLocalOnUpload.
@@ -377,7 +333,6 @@ func contains(list []string, s string) bool {
 
 var (
 	fakeReleasePath = regexp.MustCompile(`^/repos/` + regexp.QuoteMeta(fakeReleaseRepo) + `/releases/([0-9]+)(/assets)?$`)
-	fakeAssetPath   = regexp.MustCompile(`^/repos/` + regexp.QuoteMeta(fakeReleaseRepo) + `/releases/assets/([0-9]+)$`)
 	fakeTagRefPath  = regexp.MustCompile(`^/repos/` + regexp.QuoteMeta(fakeReleaseRepo) + `/git/ref/tags/(.+)$`)
 )
 
@@ -413,8 +368,8 @@ func (s *fakeReleaseServer) page(w http.ResponseWriter, r *http.Request, n int, 
 		hi = n
 	}
 	if hi < n {
-		// GitHub names the repository by its numeric id in the next link
-		// (recorded on the first real rehearsal); the writer must not follow it.
+		// GitHub names the repository by its numeric id in the next link;
+		// the writer must not follow it.
 		rest := strings.TrimPrefix(r.URL.Path, "/repos/"+fakeReleaseRepo)
 		w.Header().Set("Link", fmt.Sprintf(`<%s/repositories/1273930850%s?per_page=%d&page=%d>; rel="next"`, s.server.URL, rest, per, pg+1))
 	}
@@ -464,24 +419,6 @@ func (s *fakeReleaseServer) serve(w http.ResponseWriter, r *http.Request) {
 		} else {
 			s.writeJSON(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		}
-		return
-	}
-	if m := fakeAssetPath.FindStringSubmatch(path); m != nil && r.Method == http.MethodDelete {
-		aid, _ := strconv.ParseInt(m[1], 10, 64)
-		for _, rel := range s.releases {
-			for i, a := range rel.Assets {
-				if a.ID == aid {
-					rel.Assets = append(rel.Assets[:i], rel.Assets[i+1:]...)
-					s.assetDeletes++
-					if s.cfg.Faults.PublishAfterAssetDeletes == s.assetDeletes {
-						rel.Draft = false
-					}
-					w.WriteHeader(http.StatusNoContent)
-					return
-				}
-			}
-		}
-		s.writeJSON(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		return
 	}
 	m := fakeReleasePath.FindStringSubmatch(path)
@@ -567,25 +504,6 @@ func (s *fakeReleaseServer) serve(w http.ResponseWriter, r *http.Request) {
 		rel.Draft, rel.Prerelease, rel.MakeLatest = false, body.Prerelease, body.MakeLatest
 		rel.Immutable = s.cfg.ImmutableOnPublish
 		s.writeJSON(w, http.StatusOK, rel)
-	case r.Method == http.MethodDelete:
-		f := s.cfg.Faults
-		if f.DeleteTimesOutWithAssets && len(rel.Assets) > 0 {
-			s.writeJSON(w, http.StatusBadGateway, map[string]string{"message": "Server Error"})
-			return
-		}
-		if f.DeleteStatus == 0 || f.DeleteRemoves {
-			for i, x := range s.releases {
-				if x.ID == id {
-					s.releases = append(s.releases[:i], s.releases[i+1:]...)
-					break
-				}
-			}
-		}
-		if f.DeleteStatus != 0 {
-			s.writeJSON(w, f.DeleteStatus, map[string]string{"message": http.StatusText(f.DeleteStatus)})
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
 	default:
 		s.writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"message": "no"})
 	}
@@ -679,9 +597,6 @@ func TestPublishRelease_Process(t *testing.T) {
 			if c.Input.RequireImmutable {
 				argv = append(argv, intent.FlagRequireImmutable.String())
 			}
-			if c.Input.Rehearse {
-				argv = append(argv, intent.FlagRehearse.String())
-			}
 			res := runBinary(t, dir, argv, "", []string{githubAPIEnv + "=" + api.server.URL, "GH_TOKEN=" + fakeReleaseToken, githubOutputEnv + "=" + outFile})
 			if int(res.Exit) != c.Expected.Exit {
 				t.Fatalf("exit = %d, want %d\nstdout: %s\nstderr: %s", res.Exit, c.Expected.Exit, res.Stdout, res.Stderr)
@@ -756,15 +671,8 @@ func TestPublishRelease_Permit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w.allowDelete = c.AllowDelete
 			for _, id := range c.Created {
 				w.created[id] = true
-			}
-			for _, id := range c.Confirmed {
-				w.confirmedDraft[id] = true
-			}
-			for _, id := range c.OwnAssets {
-				w.ownAssets[id] = 9001
 			}
 			call, err := w.permit(c.Method, c.URL)
 			if c.Call == "" {
@@ -806,58 +714,6 @@ func TestPublishRelease_RefusesForeignAPI(t *testing.T) {
 	}
 	if _, err := newReleaseWriter("http://127.0.0.1:1234", fakeReleaseRepo, "v0.58.0", fakeReleaseToken, http.DefaultClient); err != nil {
 		t.Fatalf("newReleaseWriter refused a loopback test server: %v", err)
-	}
-}
-
-// TestPublishRelease_DeleteConfirm drives DeleteOwn in process: a delete
-// that answers with a server error is read back until the release is gone
-// or the schedule ends; a client error is final at once.
-func TestPublishRelease_DeleteConfirm(t *testing.T) {
-	f := loadPublishFixture(t)
-	for _, c := range f.DeleteCases {
-		t.Run(c.Name, func(t *testing.T) {
-			api := newFakeReleaseServer(t, publishServer{Faults: c.Faults}, nil)
-			w, err := newReleaseWriter(api.server.URL, fakeReleaseRepo, "rehearsal-1763500000", fakeReleaseToken, api.server.Client())
-			if err != nil {
-				t.Fatal(err)
-			}
-			w.allowDelete = true
-			sleeps := 0
-			w.sleep = func(time.Duration) { sleeps++ }
-			id, err := w.CreateDraft("notes", false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			asset := filepath.Join(t.TempDir(), "a.json")
-			if err := os.WriteFile(asset, []byte("{}"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := w.Upload(id, asset, "a.json"); err != nil {
-				t.Fatal(err)
-			}
-			err = w.DeleteOwn(id)
-			if (err == nil) != c.Deleted {
-				t.Fatalf("DeleteOwn = %v, want deleted=%t", err, c.Deleted)
-			}
-			var unconfirmed *unconfirmedStatusError
-			if errors.As(err, &unconfirmed) != c.Unconfirmed {
-				t.Fatalf("DeleteOwn unconfirmed = %t (%v), want %t", errors.As(err, &unconfirmed), err, c.Unconfirmed)
-			}
-			if c.ErrorContains != "" && (err == nil || !strings.Contains(err.Error(), c.ErrorContains)) {
-				t.Fatalf("DeleteOwn error = %v, want fragment %q", err, c.ErrorContains)
-			}
-			if sleeps != c.Sleeps {
-				t.Fatalf("slept %d times, want %d", sleeps, c.Sleeps)
-			}
-			if c.Deleted && w.created[id] {
-				t.Fatalf("a deleted release is still recorded as this run's")
-			}
-			api.mu.Lock()
-			defer api.mu.Unlock()
-			if c.Deleted != (api.find(id) == nil) {
-				t.Fatalf("the fake still holds release %d: %t, want deleted=%t", id, api.find(id) != nil, c.Deleted)
-			}
-		})
 	}
 }
 

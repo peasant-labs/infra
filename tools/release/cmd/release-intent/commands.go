@@ -100,8 +100,6 @@ func shapeOf(f intent.Flag) flagShape {
 		return flagShape{"BOOL", "whether the release becomes the latest release, true or false"}
 	case intent.FlagRequireImmutable:
 		return flagShape{"", "require GitHub to report the published release immutable"}
-	case intent.FlagRehearse:
-		return flagShape{"", "create, fill and verify a draft for a never-pushed rehearsal-* tag, then delete it; never publish"}
 	case intent.FlagPrintRangeBase:
 		return flagShape{"", "print the final tag before the revision without judging"}
 	default:

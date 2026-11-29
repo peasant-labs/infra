@@ -25,26 +25,20 @@ import (
 // real release runs never send automatic DELETE requests (neither on
 // pre-publish failures nor on ambiguous publish); nothing the run did not
 // create is ever changed.
-//
-// --rehearse runs the same create, upload and verify for a never-pushed
-// rehearsal-* tag and then deletes the draft. It never publishes. It exists
-// to prove GitHub's real draft semantics at full scale from a maintainer's
-// machine, and is removed once schema and peasant have each published one
-// release through this command. The workflow policy refuses it.
 
 // publishOptions is one run's parsed flags.
 type publishOptions struct {
-	tag, assets, notes         string
-	prerelease, latest         bool
-	requireImmutable, rehearse bool
-	repo                       string
+	tag, assets, notes string
+	prerelease, latest bool
+	requireImmutable   bool
+	repo               string
 }
 
 func runPublishRelease(flags flagValues) error {
 	opts := publishOptions{
 		tag: flags.Value(intent.FlagTag), repo: flags.Value(intent.FlagRepo),
 		assets: flags.Value(intent.FlagAssets), notes: flags.Value(intent.FlagNotes),
-		requireImmutable: flags.Has(intent.FlagRequireImmutable), rehearse: flags.Has(intent.FlagRehearse),
+		requireImmutable: flags.Has(intent.FlagRequireImmutable),
 	}
 	for _, b := range []struct {
 		flag intent.Flag
@@ -70,16 +64,6 @@ func runPublishRelease(flags flagValues) error {
 func reject(err error) error { return rejectAs(intent.CommandPublishRelease, err) }
 
 func publishRelease(w *releaseWriter, opts publishOptions) error {
-	if opts.rehearse {
-		// The name alone is checked before any request; CheckRehearsal
-		// below repeats it with the tag's existence once that is read.
-		if err := intent.CheckRehearsalTag(opts.tag); err != nil {
-			return reject(err)
-		}
-		w.allowDelete = true
-	} else {
-		w.allowDelete = false
-	}
 	notes, err := readNotes(opts.notes, opts.assets)
 	if err != nil {
 		return err
@@ -102,24 +86,15 @@ func publishRelease(w *releaseWriter, opts publishOptions) error {
 	if err != nil {
 		return reject(err)
 	}
-	if opts.rehearse {
-		exists, err := w.TagExists()
-		if err != nil {
-			return err
-		}
-		if err := intent.CheckRehearsal(opts.tag, exists || existing != nil); err != nil {
-			return reject(err)
-		}
-	} else if existing != nil {
+	if existing != nil {
 		return verifyExisting(w, opts, *existing, manifest)
-	} else {
-		exists, err := w.TagExists()
-		if err != nil {
-			return err
-		}
-		if err := intent.CheckTagExists(opts.repo, opts.tag, exists); err != nil {
-			return reject(err)
-		}
+	}
+	exists, err := w.TagExists()
+	if err != nil {
+		return err
+	}
+	if err := intent.CheckTagExists(opts.repo, opts.tag, exists); err != nil {
+		return reject(err)
 	}
 
 	id, err := w.CreateDraft(notes, opts.prerelease)
@@ -139,21 +114,6 @@ func publishRelease(w *releaseWriter, opts publishOptions) error {
 	}
 	if err := verifyDraft(w, opts, id, manifest); err != nil {
 		return cleanupOwnDraft(w, opts, id, err)
-	}
-	if opts.rehearse {
-		if err := w.DeleteOwn(id); err != nil {
-			var published *publishedError
-			if errors.As(err, &published) {
-				return err
-			}
-			var unconfirmed *unconfirmedStatusError
-			if errors.As(err, &unconfirmed) {
-				return fmt.Errorf("could not delete rehearsal draft id %d (%w); release status is unconfirmed, inspect it by hand (gh api repos/%s/releases/%d)", id, err, opts.repo, id)
-			}
-			return deleteFailed(opts, id, err, err)
-		}
-		fmt.Fprintf(os.Stderr, "%s: rehearsal draft id %d verified with %d assets and deleted\n", intent.CommandPublishRelease, id, len(manifest))
-		return emit(out(intent.OutputState, intent.PublishStateRehearsed.String()))
 	}
 	if err := w.Publish(id, opts.prerelease, opts.latest); err != nil {
 		// The publish may or may not have taken effect: read it back by id,
@@ -240,44 +200,21 @@ func verifyPublished(w *releaseWriter, opts publishOptions, id int64, manifest [
 // cleanupOwnDraft handles this run's draft after a failure before publish.
 // Real release runs never send automatic DELETE requests because GitHub cannot
 // enforce draft-only deletion: they read the release back and report status
-// without deletion advice when status is unconfirmed or published. Rehearsal
-// runs (never-pushed rehearsal-* tags) delete their own draft via DeleteOwn.
+// without deletion advice when status is unconfirmed or published.
 func cleanupOwnDraft(w *releaseWriter, opts publishOptions, id int64, cause error) error {
 	if id == 0 || !w.created[id] {
 		return cause
 	}
-	if !opts.rehearse {
-		rel, readErr := w.ReadRelease(id)
-		if readErr != nil {
-			fmt.Fprintf(os.Stderr, "%s: release id %d was not deleted automatically because GitHub cannot enforce draft-only deletion, and reading release id %d back also failed (%v). Release status is unconfirmed; inspect release id %d by hand (gh api repos/%s/releases/%d)\n", intent.CommandPublishRelease, id, id, readErr, id, opts.repo, id)
-			return fmt.Errorf("%w; reading release id %d back also failed: %w", cause, id, readErr)
-		}
-		if !rel.Draft {
-			fmt.Fprintf(os.Stderr, "%s: release id %d is no longer a draft; it is immutable and was not deleted. Rerun the job to check it without changing it, or fix forward with a new tag\n", intent.CommandPublishRelease, id)
-			return cause
-		}
-		fmt.Fprintf(os.Stderr, "%s: release id %d was not deleted automatically because GitHub cannot enforce draft-only deletion. Verify it is still a draft before deleting it by id: %s\n", intent.CommandPublishRelease, id, intent.DeleteCommand(opts.repo, id))
+	rel, readErr := w.ReadRelease(id)
+	if readErr != nil {
+		fmt.Fprintf(os.Stderr, "%s: release id %d was not deleted automatically because GitHub cannot enforce draft-only deletion, and reading release id %d back also failed (%v). Release status is unconfirmed; inspect release id %d by hand (gh api repos/%s/releases/%d)\n", intent.CommandPublishRelease, id, id, readErr, id, opts.repo, id)
+		return fmt.Errorf("%w; reading release id %d back also failed: %w", cause, id, readErr)
+	}
+	if !rel.Draft {
+		fmt.Fprintf(os.Stderr, "%s: release id %d is no longer a draft; it is immutable and was not deleted. Rerun the job to check it without changing it, or fix forward with a new tag\n", intent.CommandPublishRelease, id)
 		return cause
 	}
-	if err := w.DeleteOwn(id); err != nil {
-		var published *publishedError
-		if errors.As(err, &published) {
-			fmt.Fprintf(os.Stderr, "%s: not deleting release id %d after the failure below: %v\n", intent.CommandPublishRelease, id, err)
-			return cause
-		}
-		var unconfirmed *unconfirmedStatusError
-		if errors.As(err, &unconfirmed) {
-			fmt.Fprintf(os.Stderr, "%s: could not delete rehearsal draft id %d (%v); release status is unconfirmed, inspect release id %d by hand (gh api repos/%s/releases/%d)\n", intent.CommandPublishRelease, id, err, id, opts.repo, id)
-			return fmt.Errorf("%w; cleanup readback failed: %w", cause, err)
-		}
-		return deleteFailed(opts, id, cause, err)
-	}
-	fmt.Fprintf(os.Stderr, "%s: deleted this run's draft id %d after the failure below; rerun once it is fixed\n", intent.CommandPublishRelease, id)
-	return cause
-}
-
-func deleteFailed(opts publishOptions, id int64, cause, err error) error {
-	fmt.Fprintf(os.Stderr, "%s: could not delete this run's draft id %d (%v). Delete it by id before rerunning: %s\n", intent.CommandPublishRelease, id, err, intent.DeleteCommand(opts.repo, id))
+	fmt.Fprintf(os.Stderr, "%s: release id %d was not deleted automatically because GitHub cannot enforce draft-only deletion. Verify it is still a draft before deleting it by id: %s\n", intent.CommandPublishRelease, id, intent.DeleteCommand(opts.repo, id))
 	return cause
 }
 

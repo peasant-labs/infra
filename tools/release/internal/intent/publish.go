@@ -28,13 +28,10 @@ const (
 	// PublishStateAlreadyPublished means a published release for the tag
 	// already carried exactly the local assets, so the run changed nothing.
 	PublishStateAlreadyPublished PublishState = "already-published"
-	// PublishStateRehearsed means a rehearsal created, filled and verified a
-	// draft and then deleted it.
-	PublishStateRehearsed PublishState = "rehearsed"
 )
 
 // AllPublishStates is the canonical closed set of publish states.
-var AllPublishStates = []PublishState{PublishStatePublished, PublishStateAlreadyPublished, PublishStateRehearsed}
+var AllPublishStates = []PublishState{PublishStatePublished, PublishStateAlreadyPublished}
 
 func (s PublishState) String() string { return string(s) }
 
@@ -50,11 +47,6 @@ func (s *PublishState) UnmarshalText(text []byte) error {
 	*s = member
 	return nil
 }
-
-// RehearsalTagPrefix opens every tag a rehearsal may use. A rehearsal tag is
-// never pushed, so no real release tag can carry the prefix by accident and
-// a leftover rehearsal draft can never match a real tag.
-const RehearsalTagPrefix = "rehearsal-"
 
 // AssetDigestPrefix opens GitHub's per-asset digest: "sha256:" and the
 // lowercase hex SHA-256 of the uploaded bytes.
@@ -215,41 +207,6 @@ func deleteCommands(repo string, rs []ReleaseFact) string {
 		cmds = append(cmds, DeleteCommand(repo, r.ID))
 	}
 	return strings.Join(cmds, " && ")
-}
-
-// CheckRehearsalTag accepts only a rehearsal-prefixed tag name. It needs no
-// network, so the command runs it before any request; CheckRehearsal runs
-// it again with the tag's existence once that has been read.
-func CheckRehearsalTag(tag string) error {
-	if strings.HasPrefix(tag, RehearsalTagPrefix) && len(tag) > len(RehearsalTagPrefix) {
-		return nil
-	}
-	return rehearsalError(tag, "a rehearsal tag starts with "+strconv.Quote(RehearsalTagPrefix)+", so no release tag can be rehearsed")
-}
-
-// CheckRehearsal accepts a rehearsal only for a rehearsal-prefixed tag that
-// does not exist: GitHub creates the tag when a release is published, so a
-// rehearsal may never come near a real tag.
-func CheckRehearsal(tag string, tagExists bool) error {
-	if err := CheckRehearsalTag(tag); err != nil {
-		return err
-	}
-	if tagExists {
-		return rehearsalError(tag, "the tag exists on the remote, and a rehearsal draft must never sit beside a pushed tag")
-	}
-	return nil
-}
-
-func rehearsalError(tag, why string) *Error {
-	return &Error{
-		Code:  ErrRehearsalRefused,
-		What:  "the rehearsal tag " + strconv.Quote(tag) + " is refused",
-		Why:   why,
-		Where: "the --tag of " + ProgramName + " " + CommandPublishRelease.String() + " --rehearse",
-		When:  "before the rehearsal creates its draft",
-		Means: "nothing was created",
-		Fix:   "pass a fresh tag such as " + RehearsalTagPrefix + "<unix-time> that was never pushed",
-	}
 }
 
 // CheckTagExists refuses to publish a release for a tag the remote does not

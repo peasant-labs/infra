@@ -705,8 +705,7 @@ exactly these five steps, in this order, none with an `if` or a
    needed job's declared `prerelease` and `latest` outputs, or a comparison of
    another output of that job that exactly matches how the job declares them
    (schema's guard `kind`). The checker binds the values to the declared
-   outputs; it does not verify how the job computes them. `--rehearse` is
-   refused in a workflow.
+   outputs; it does not verify how the job computes them.
 
 **One publish run per tag.** Two runs overlapping on one tag would each
 create, verify and publish their own release. The workflow or the publish job
@@ -737,10 +736,11 @@ details):
   otherwise `published-release-incomplete` or `published-release-differs`:
   fix forward with a new tag.
 - With no release, it checks the tag exists (`tag-missing` otherwise), creates
-  the draft, uploads, verifies, publishes and verifies. Any failure before the
-  publish deletes the run's own draft by id, so a rerun just works; if that
-  delete fails it prints the id and the delete command. A failure after the
-  publish changes nothing: a published release is immutable, fix forward.
+  the draft, uploads, verifies, publishes and verifies. On a failure before
+  publish, it reads the release back and never sends an automatic DELETE: if
+  it is still a draft, it prints the id and by-id delete command for a
+  maintainer to delete by id. A failure after the publish changes nothing: a
+  published release is immutable, fix forward.
 
 Notes-only release edits that name no assets, such as
 `gh release edit "$TAG" --notes-file <file> --prerelease=... --latest=...`, are

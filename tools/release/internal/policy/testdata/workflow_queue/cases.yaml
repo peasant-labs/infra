@@ -48,7 +48,6 @@ required_names:
   - reject-publisher-concurrency-not-keyed
   - reject-publisher-concurrency-keyed-on-sha
   - reject-publisher-concurrency-scalar
-  - reject-publisher-rehearse-equals-true
   - reject-publisher-job-level-token
   - reject-retired-gh-assets-publisher
   - reject-retired-schema-gh-publisher
@@ -62,7 +61,7 @@ required_names:
   - reject-publisher-continue-on-error-false
   - reject-publisher-second-release-template
   - reject-publisher-two-publishers
-  - reject-publisher-rehearse
+  - reject-publisher-unknown-flag
   - reject-publisher-plus-upload-action
   - reject-publisher-repo-overridden
   - reject-publisher-latest-other-job
@@ -627,19 +626,6 @@ cases:
     provenance: { source: requirement, ref: "one publish run per tag" }
     mutation: { description: "The scalar form cannot write cancel-in-progress out." }
 
-  - name: reject-publisher-rehearse-equals-true
-    input:
-      overlay: accept-atomic-release-assets
-      edits:
-        - file: workflows/release.yml
-          old: "--latest \"$LATEST\"'"
-          new: "--latest \"$LATEST\" --rehearse=true'"
-    expected: { rule: credential-steps-run-one-template, also: [tool-calls-match-the-cli], want_contains: ["--rehearse=true"] }
-    sibling: accept-atomic-release-assets
-    classification: must-fail
-    provenance: { source: requirement, ref: "--rehearse is refused in a workflow in every spelling" }
-    mutation: { description: "Rehearse inside the workflow with --rehearse=true." }
-
   - name: reject-publisher-job-level-token
     input:
       overlay: accept-atomic-release-assets
@@ -801,18 +787,18 @@ cases:
     provenance: { source: requirement, ref: "one atomic publisher" }
     mutation: { description: "Run the publisher twice." }
 
-  - name: reject-publisher-rehearse
+  - name: reject-publisher-unknown-flag
     input:
       overlay: accept-atomic-release-assets
       edits:
         - file: workflows/release.yml
           old: "--latest \"$LATEST\"'"
-          new: "--latest \"$LATEST\" --rehearse'"
-    expected: { rule: credential-steps-run-one-template, want_contains: ["a rehearsal runs only from a maintainer's machine"] }
+          new: "--latest \"$LATEST\" --unknown'"
+    expected: { rule: credential-steps-run-one-template, also: [tool-calls-match-the-cli], want_contains: ["\"--unknown\", which the template does not take"] }
     sibling: accept-atomic-release-assets
     classification: must-fail
-    provenance: { source: requirement, ref: "--rehearse is refused inside workflows" }
-    mutation: { description: "Rehearse inside the workflow." }
+    provenance: { source: requirement, ref: "unknown flags on publish-release are refused inside workflows" }
+    mutation: { description: "Pass an unknown flag to publish-release inside the workflow." }
 
   - name: reject-publisher-plus-upload-action
     input:

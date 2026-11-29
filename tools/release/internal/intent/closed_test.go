@@ -111,7 +111,6 @@ func TestClosedSets(t *testing.T) {
 		intent.ErrDraftExists,
 		intent.ErrReleaseAmbiguous,
 		intent.ErrTagMissing,
-		intent.ErrRehearsalRefused,
 		intent.ErrDraftIncomplete,
 		intent.ErrPublishedReleaseIncomplete,
 		intent.ErrPublishedReleaseDiffers,

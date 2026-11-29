@@ -7,9 +7,9 @@
 #     assets page, 100 entries, of the same release),
 #   /tmp/opencode/publish-release-github-releases.json (the first releases
 #     page: drafts listed beside published releases, newest first).
-# Like GitHub (seen on the first real rehearsal, 2026-11-19), the fake's
-# rel="next" link names the repository by id, /repositories/1273930850/...;
-# the writer builds page URLs itself and never follows it.
+# Like GitHub, the fake's rel="next" link names the repository by id,
+# /repositories/1273930850/...; the writer builds page URLs itself and
+# never follows it.
 # The fake serves only the fields the writer reads (id, tag_name, draft,
 # prerelease, immutable; asset id, name, size, digest, state). It omits
 # upload_url, html_url, url and the other URL fields on purpose: the writer
@@ -28,11 +28,10 @@ assets:
   - {name: annotation-push-request-0.12.0.schema.json, content: '{"a":12}'}
 notes: |
   - add the kickstart preview stream contract (#264)
-read_required_names: [read-draft-retains, read-published-forgets, gone-read-published-forgets, publish-error-forgets]
+read_required_names: [read-draft-retains, read-published-forgets, publish-error-forgets]
 read_cases:
   - {name: read-draft-retains, draft: true, retained: true}
   - {name: read-published-forgets, draft: false, retained: false}
-  - {name: gone-read-published-forgets, draft: false, retained: false, gone_read: true}
   - {name: publish-error-forgets, draft: true, retained: false, publish_error: true}
 required_names:
   - final-publishes
@@ -50,13 +49,6 @@ required_names:
   - missing-asset-leaves-own-draft
   - not-immutable-after-publish
   - tag-missing
-  - rehearse-creates-verifies-deletes
-  - rehearse-release-tag-refused
-  - rehearse-pushed-tag-refused
-  - rehearse-digest-mismatch
-  - rehearse-delete-fails
-  - rehearse-delete-readback-fails
-  - rehearse-published-during-asset-cleanup
   - draft-published-by-another-actor
   - publish-lands-late-not-deleted
   - publish-ambiguous-readback-fails
@@ -308,119 +300,6 @@ cases:
     sibling: final-publishes
     provenance: {source: requirement, ref: "publishing would create the tag at the default branch"}
     mutation: {description: "The tag ref is absent."}
-  - name: rehearse-creates-verifies-deletes
-    input:
-      tag: rehearsal-1763500000
-      prerelease: "false"
-      latest: "true"
-      rehearse: true
-      server: {}
-    expected:
-      exit: 0
-      lines: [release_id=9001, state=rehearsed]
-      stderr: ["rehearsal draft id 9001 verified with 3 assets and deleted"]
-    classification: must-pass
-    provenance: {source: requirement, ref: "rehearsal creates, uploads, verifies, deletes by id, never publishes"}
-    mutation: {description: "A never-pushed rehearsal tag."}
-  - name: rehearse-release-tag-refused
-    input:
-      tag: v0.59.0
-      prerelease: "false"
-      latest: "true"
-      rehearse: true
-      server: {tags: [v0.59.0]}
-    expected:
-      exit: 2
-      lines: [error=rehearsal-refused]
-      no_requests: true
-    classification: must-fail
-    sibling: rehearse-creates-verifies-deletes
-    provenance: {source: requirement, ref: "--rehearse only accepts rehearsal-* tags"}
-    mutation: {description: "A release tag under --rehearse."}
-  - name: rehearse-pushed-tag-refused
-    input:
-      tag: rehearsal-1763500000
-      prerelease: "false"
-      latest: "true"
-      rehearse: true
-      server: {tags: [rehearsal-1763500000]}
-    expected:
-      exit: 2
-      lines: [error=rehearsal-refused]
-    classification: must-fail
-    sibling: rehearse-creates-verifies-deletes
-    provenance: {source: requirement, ref: "the rehearsal tag must not exist on the remote"}
-    mutation: {description: "The rehearsal tag was pushed."}
-  - name: rehearse-digest-mismatch
-    input:
-      tag: rehearsal-1763500000
-      prerelease: "false"
-      latest: "true"
-      rehearse: true
-      server: {faults: {corrupt: annotation-push-request-0.11.0.schema.json}}
-    expected:
-      exit: 2
-      lines: [release_id=9001, error=draft-incomplete]
-      stderr: ["deleted this run's draft id 9001"]
-      no_publish: true
-    classification: must-fail
-    sibling: rehearse-creates-verifies-deletes
-    provenance: {source: requirement, ref: "the strict-failure rehearsal: verification fails and the draft is deleted"}
-    mutation: {description: "GitHub stores other bytes for one asset during a rehearsal."}
-  - name: rehearse-delete-fails
-    input:
-      tag: rehearsal-1763500000
-      prerelease: "false"
-      latest: "true"
-      rehearse: true
-      server: {faults: {upload_fail: annotation-push-request-0.11.0.schema.json, delete_status: 403}}
-    expected:
-      exit: 1
-      lines: [release_id=9001]
-      stderr: ["could not delete this run's draft id 9001", "status 403", "gh api -X DELETE repos/peasant-labs/schema/releases/9001"]
-      no_publish: true
-      after: [{id: 9001, draft: true, assets: 2}]
-    classification: must-fail
-    sibling: rehearse-creates-verifies-deletes
-    provenance: {source: requirement, ref: "a confirmed rehearsal draft that cannot be deleted is named with its delete command"}
-    mutation: {description: "Rehearsal upload fails and the cleanup delete returns 403."}
-  - name: rehearse-delete-readback-fails
-    input:
-      tag: rehearsal-1763500000
-      prerelease: "false"
-      latest: "true"
-      rehearse: true
-      server: {faults: {upload_fail: annotation-push-request-0.11.0.schema.json, read_release_fail_from_read: 1, read_release_fail_status: 503}}
-    expected:
-      exit: 1
-      lines: [release_id=9001]
-      stderr: ["status 502", "status 503", "status is unconfirmed"]
-      stderr_absent: ["gh api -X DELETE", "Delete it by id"]
-      no_delete: true
-      no_publish: true
-      after: [{id: 9001, draft: true, assets: 2}]
-    classification: must-fail
-    sibling: rehearse-creates-verifies-deletes
-    provenance: {source: requirement, ref: "preserve readback error and print no deletion advice when rehearsal status is unconfirmed"}
-    mutation: {description: "Rehearsal upload fails and confirmDraft readback fails with 503."}
-  - name: rehearse-published-during-asset-cleanup
-    input:
-      tag: rehearsal-1763500000
-      prerelease: "false"
-      latest: "true"
-      rehearse: true
-      server: {faults: {upload_fail: annotation-push-request-0.12.0.schema.json, delete_times_out_with_assets: true, publish_after_asset_deletes: 1}}
-    expected:
-      exit: 1
-      lines: [release_id=9001]
-      stderr: ["no longer a draft"]
-      stderr_absent: ["gh api -X DELETE", "Delete it by id"]
-      no_publish: true
-      after: [{id: 9001, draft: false, assets: 2}]
-    classification: must-fail
-    sibling: rehearse-creates-verifies-deletes
-    provenance: {source: requirement, ref: "never delete assets after publication"}
-    mutation: {description: "Publication lands after the first fallback asset deletion during a rehearsal."}
   - name: draft-published-by-another-actor
     input:
       tag: v0.59.0
@@ -602,8 +481,7 @@ cases:
 # The writer's allow-list (permit), for repo peasant-labs/schema and tag
 # v0.58.0 against github.com. call is the allowed call, or "" for a refusal,
 # whose message must contain error_contains (the clause that fired). created
-# are this run's releases, confirmed those read back as drafts, own_assets
-# asset ids listed on this run's release 9001.
+# are this run's releases.
 permit_required_names:
   - list-releases
   - list-releases-page-two
@@ -613,22 +491,14 @@ permit_required_names:
   - read-release
   - list-assets
   - update-own
-  - delete-own
-  - delete-own-asset
-  - refuse-delete-release-non-rehearsal
-  - refuse-delete-asset-non-rehearsal
-  - refuse-publish-rehearsal
-  - refuse-delete-own-unconfirmed
-  - refuse-delete-own-asset-unconfirmed
-  - refuse-delete-not-own
+  - refuse-delete-release
+  - refuse-delete-asset
   - refuse-update-not-own
   - refuse-upload-not-own
   - refuse-upload-on-api-host
   - refuse-other-repo
   - refuse-other-tag-ref
   - refuse-delete-tag-ref
-  - refuse-delete-asset
-  - refuse-delete-foreign-asset
   - refuse-http-scheme
   - refuse-foreign-host
   - refuse-upload-host-read
@@ -643,45 +513,16 @@ permit_cases:
   - {name: read-release, method: GET, url: "https://api.github.com/repos/peasant-labs/schema/releases/450679062", call: "read-release"}
   - {name: list-assets, method: GET, url: "https://api.github.com/repos/peasant-labs/schema/releases/450679062/assets?per_page=100", call: "list-assets"}
   - {name: update-own, method: PATCH, url: "https://api.github.com/repos/peasant-labs/schema/releases/9001", created: [9001], call: "update-release"}
-  - {name: delete-own, method: DELETE, url: "https://api.github.com/repos/peasant-labs/schema/releases/9001", created: [9001], confirmed: [9001], allow_delete: true, call: "delete-release"}
-  - {name: delete-own-asset, method: DELETE, url: "https://api.github.com/repos/peasant-labs/schema/releases/assets/765391957", created: [9001], confirmed: [9001], own_assets: [765391957], allow_delete: true, call: "delete-asset"}
-  - {name: refuse-delete-release-non-rehearsal, method: DELETE, url: "https://api.github.com/repos/peasant-labs/schema/releases/9001", created: [9001], confirmed: [9001], error_contains: "automatic deletion is disabled", call: ""}
-  - {name: refuse-delete-asset-non-rehearsal, method: DELETE, url: "https://api.github.com/repos/peasant-labs/schema/releases/assets/765391957", created: [9001], confirmed: [9001], own_assets: [765391957], error_contains: "automatic deletion is disabled", call: ""}
-  - {name: refuse-publish-rehearsal, method: PATCH, url: "https://api.github.com/repos/peasant-labs/schema/releases/9001", created: [9001], allow_delete: true, error_contains: "rehearsal mode never publishes", call: ""}
-  - {name: refuse-delete-own-unconfirmed, method: DELETE, url: "https://api.github.com/repos/peasant-labs/schema/releases/9001", created: [9001], allow_delete: true, error_contains: "was not read back as a draft before the delete", call: ""}
-  - {name: refuse-delete-own-asset-unconfirmed, method: DELETE, url: "https://api.github.com/repos/peasant-labs/schema/releases/assets/765391957", created: [9001], own_assets: [765391957], allow_delete: true, error_contains: "was not read back as a draft before the delete", call: ""}
-  - {name: refuse-delete-not-own, method: DELETE, url: "https://api.github.com/repos/peasant-labs/schema/releases/449898580", created: [9001], confirmed: [9001], allow_delete: true, error_contains: "was not created by this run", call: ""}
+  - {name: refuse-delete-release, method: DELETE, url: "https://api.github.com/repos/peasant-labs/schema/releases/9001", created: [9001], error_contains: "the method does not belong to the endpoint", call: ""}
+  - {name: refuse-delete-asset, method: DELETE, url: "https://api.github.com/repos/peasant-labs/schema/releases/assets/765391957", created: [9001], error_contains: "the path is not a release endpoint", call: ""}
   - {name: refuse-update-not-own, method: PATCH, url: "https://api.github.com/repos/peasant-labs/schema/releases/450679062", error_contains: "was not created by this run", call: ""}
   - {name: refuse-upload-not-own, method: POST, url: "https://uploads.github.com/repos/peasant-labs/schema/releases/450679062/assets?name=a.json", error_contains: "was not created by this run", call: ""}
   - {name: refuse-upload-on-api-host, method: POST, url: "https://api.github.com/repos/peasant-labs/schema/releases/9001/assets?name=a.json", created: [9001], error_contains: "the method does not belong to the endpoint", call: ""}
   - {name: refuse-other-repo, method: GET, url: "https://api.github.com/repos/peasant-labs/peasant/releases?per_page=30", error_contains: "the path is not under /repos/peasant-labs/schema", call: ""}
   - {name: refuse-other-tag-ref, method: GET, url: "https://api.github.com/repos/peasant-labs/schema/git/ref/tags/v0.57.1", error_contains: "the path is not a release endpoint", call: ""}
   - {name: refuse-delete-tag-ref, method: DELETE, url: "https://api.github.com/repos/peasant-labs/schema/git/refs/tags/v0.58.0", error_contains: "the path is not a release endpoint", call: ""}
-  - {name: refuse-delete-asset, method: DELETE, url: "https://api.github.com/repos/peasant-labs/schema/releases/assets/765391956", created: [450679062], confirmed: [450679062], allow_delete: true, error_contains: "is not on a release this run created", call: ""}
-  - {name: refuse-delete-foreign-asset, method: DELETE, url: "https://api.github.com/repos/peasant-labs/schema/releases/assets/765391956", created: [9001], confirmed: [9001], own_assets: [765391957], allow_delete: true, error_contains: "is not on a release this run created", call: ""}
   - {name: refuse-http-scheme, method: GET, url: "http://api.github.com/repos/peasant-labs/schema/releases?per_page=30", error_contains: "the host is not https://api.github.com", call: ""}
   - {name: refuse-foreign-host, method: GET, url: "https://evil.example/repos/peasant-labs/schema/releases?per_page=30", error_contains: "the host is not https://api.github.com", call: ""}
   - {name: refuse-upload-host-read, method: GET, url: "https://uploads.github.com/repos/peasant-labs/schema/releases/9001/assets?per_page=100", created: [9001], error_contains: "takes only POST /releases/<id>/assets", call: ""}
   - {name: refuse-generate-notes, method: POST, url: "https://api.github.com/repos/peasant-labs/schema/releases/generate-notes", error_contains: "the path is not a release endpoint", call: ""}
   - {name: refuse-extra-query, method: GET, url: "https://api.github.com/repos/peasant-labs/schema/releases?per_page=30&access_token=x", error_contains: "a listing carries only per_page and page", call: ""}
-
-# DeleteOwn (in process, counting sleeps; the schedule has 5 waits).
-# GitHub answered 502 to the delete of the second and third real
-# rehearsals' 352-asset drafts (ids 450936274 and 450940320): the first was
-# removed in the background, the second was not. A server error makes the
-# writer delete the release's assets one by one, then the empty release,
-# then read it back.
-delete_required_names:
-  - delete-no-content
-  - delete-times-out-with-assets
-  - delete-502-removed
-  - delete-502-kept
-  - delete-502-readback-fails
-  - delete-403
-delete_cases:
-  - {name: delete-no-content, faults: {}, deleted: true, sleeps: 0}
-  - {name: delete-times-out-with-assets, faults: {delete_times_out_with_assets: true}, deleted: true, sleeps: 0}
-  - {name: delete-502-removed, faults: {delete_status: 502, delete_removes: true}, deleted: true, sleeps: 0}
-  - {name: delete-502-kept, faults: {delete_status: 502}, deleted: false, sleeps: 5}
-  - {name: delete-502-readback-fails, faults: {delete_status: 502, read_release_fail_from_read: 5, read_release_fail_status: 503}, deleted: false, sleeps: 5, unconfirmed: true, error_contains: "status 503"}
-  - {name: delete-403, faults: {delete_status: 403}, deleted: false, sleeps: 0}

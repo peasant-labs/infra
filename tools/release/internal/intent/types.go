@@ -542,7 +542,6 @@ const (
 	ErrDraftExists                ErrorCode = "draft-exists"
 	ErrReleaseAmbiguous           ErrorCode = "release-ambiguous"
 	ErrTagMissing                 ErrorCode = "tag-missing"
-	ErrRehearsalRefused           ErrorCode = "rehearsal-refused"
 	ErrDraftIncomplete            ErrorCode = "draft-incomplete"
 	ErrPublishedReleaseIncomplete ErrorCode = "published-release-incomplete"
 	ErrPublishedReleaseDiffers    ErrorCode = "published-release-differs"
@@ -585,7 +584,6 @@ var AllErrorCodes = []ErrorCode{
 	ErrDraftExists,
 	ErrReleaseAmbiguous,
 	ErrTagMissing,
-	ErrRehearsalRefused,
 	ErrDraftIncomplete,
 	ErrPublishedReleaseIncomplete,
 	ErrPublishedReleaseDiffers,
