@@ -270,6 +270,44 @@ declared check must run the matching single command; `contract` needs
 literal flake reference before `-c`) is the only accepted wrapper. Empty
 `pre_tag_steps: []` is valid; bare string entries are not.
 
+### Single-aggregator title guard
+
+Instead of exposing a separate required `guard: true` context, a required
+`aggregator: true` entry may declare `guard_job: <job>` naming an inline
+title-guard job in the same workflow (distinct from the aggregator job, never
+combined with `guard: true` on the same entry, and never a reusable `uses:`
+job):
+
+```yaml
+queue:
+  required:
+    - {context: merge-gate, workflow: ci.yml, job: merge-gate, aggregator: true, guard_job: title-guard}
+```
+
+When `guard_job` is set, `check-workflows` enforces:
+
+- The workflow triggers on `pull_request` with `types:` including `edited`
+  (plus the defaults) and `merge_group`, never reads `github.event.action`,
+  `github.event.changes`, or `GITHUB_EVENT_PATH`, tests `github.event_name` in
+  `guard_job` and its upstream `needs` jobs only in step-level `if`s and
+  `concurrency`, and sets no unconditional `cancel-in-progress: true` on
+  `guard_job` concurrency.
+- Neither `guard_job` nor any transitive upstream `needs` job of `guard_job`
+  carries a job-level `if`, and the upstream `needs` graph has no missing jobs
+  or cycles.
+- `guard_job`, every step of `guard_job`, the aggregator job, and the
+  aggregator's guard-enforcement step carry no `continue-on-error` key.
+- `guard_job` calls `release-intent classify` and runs
+  `release-intent check-title` as one default-bash command (read through
+  `singleCommand`, with arguments passed through `env` and at most one plain
+  `<` stdin redirection) whose step-level `if` key is either absent (an
+  explicit empty `if: ""` or `if: ${{ }}` is refused) or the exact disjunction
+  `github.event_name == 'pull_request' || github.event_name == 'merge_group'`.
+- The aggregator job directly `needs` `guard_job` and enforces
+  `test "${VAR}" = "success"` (with `VAR` bound once to
+  `${{ needs.<guard_job>.result }}` or `${{ needs['<guard_job>'].result }}`)
+  as its first unconditional single-command step (not a `uses:` action).
+
 ## Verdict inheritance
 
 A release-only candidate inherits its exact base commit's merge-queue verdict
@@ -313,14 +351,9 @@ queue:
 Inheritance reads exactly one aggregator context per repository, the one
 `inherit_verdict.context` names; it must be a required entry marked
 `aggregator: true`. Peasant and schema each have a single `merge-gate`
-aggregator and fit. A repository that exposes a single required aggregator
-context without a separate `guard: true` context sets `guard_job: <job>` on
-the aggregator entry: the named guard job must be defined inline in the same
-workflow (not a reusable `uses:` job), carry no job-level `if` or
-`continue-on-error`, run `release-intent classify` and `release-intent
-check-title` on every `pull_request` (including `edited`) and `merge_group`
-event, and be directly needed and enforced (`test "${VAR}" = "success"`) as
-the aggregator's first unconditional step.
+aggregator and fit. A repository that consolidates its title guard into that
+single aggregator declares `guard_job: <job>` on the aggregator entry; see
+[Single-aggregator title guard](#single-aggregator-title-guard).
 
 The command lists the base commit's check runs (`filter=all`, paginated) and
 accepts only the aggregator context from the `github-actions` app, on the one
