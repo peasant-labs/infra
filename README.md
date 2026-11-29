@@ -403,6 +403,7 @@ operator step per repository; it does not replace any check above.
 |---|---|
 | `push-own-branch` | `git [-c <fixed credential helper>] push [--force-with-lease\|--force] [--no-verify] origin <own bot branch \| HEAD:<own bot branch>>` |
 | `push-own-branch-lease` (bot job) | `git [-c <fixed credential helper>] push --force-with-lease="refs/heads/<own bot branch>:${EXPECTED_HEAD}" origin refs/heads/<own bot branch>:refs/heads/<own bot branch>` |
+| `push-own-branch-create` (bot job) | `git [-c <fixed credential helper>] push --force-with-lease="refs/heads/<own bot branch>:" origin refs/heads/<own bot branch>:refs/heads/<own bot branch>` |
 | `push-release-tag` (release job) | `git [-c <fixed credential helper>] push origin "refs/tags/${TAG}:refs/tags/${TAG}"` |
 | `pr-create` | `gh pr create --head <own bot branch> [--base <branch>] [--title <text>] [--body <text>]` |
 | `pr-edit`, `pr-close` | `gh pr edit\|close [--title\|--body\|--comment <text>] [--] <own bot branch>` |
@@ -455,6 +456,19 @@ The variable parts are typed:
   job/step, and forbids status functions (`always()`, `failure()`,
   `cancelled()`, `success()`) or `needs.<job>.result` in the push job's or push
   step's `if:` so a skipped `<prepare>` job never runs the push.
+- `push-own-branch-create` (bot job only) creates a missing bot branch using
+  Git's empty-expectation lease (`--force-with-lease="refs/heads/<own bot branch>:"`,
+  meaning the remote ref must not exist) and the explicit
+  `refs/heads/<own bot branch>:refs/heads/<own bot branch>` refspec. It refuses
+  `EXPECTED_HEAD` in the step env, `--force`, `-f`, `--no-verify`, a bare or
+  non-empty lease, extra options or operands, and unqualified or `HEAD`
+  sources. The push step's own `if:` must carry
+  `needs.<prepare>.outputs.bootstrap == 'true'` as a top-level conjunct with no
+  disjunction (`||`), where `<prepare>` is one direct needed credential-free
+  preparation job that declares `bootstrap` from one of its own step outputs,
+  with the same `continue-on-error`, status-function, and `needs.<job>.result`
+  refusals so a skipped or failed preparation job can never trigger branch
+  creation.
 - `<text>` is literal, or double-quoted env names that carry no credential,
   such as `"${TITLE}"`.
 

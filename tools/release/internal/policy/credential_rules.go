@@ -683,6 +683,9 @@ func (c *queueChecker) templateFault(file string, doc, job, step *yaml.Node, cj 
 	if tmpl == TemplatePushOwnBranchLease {
 		return c.exactLeaseFault(file, doc, job, step, env)
 	}
+	if tmpl == TemplatePushOwnBranchCreate {
+		return c.createLeaseFault(file, doc, job, step)
+	}
 	if tmpl == TemplatePRMerge && cj.class == credentialJobRelease && !isArmHoldStep(doc, job, step) {
 		return "merges a PR outside an arm or hold step; only the steps gated on the " + intent.CommandQueueGate.String() + " output arm or hold the release PR"
 	}
@@ -697,6 +700,47 @@ func (c *queueChecker) templateFault(file string, doc, job, step *yaml.Node, cj 
 // output before an exact-lease update push runs.
 var expectedHeadNonEmpty = regexp.MustCompile(`^needs\.(` + stepIDPattern + `)\.outputs\.` + regexp.QuoteMeta(expectedHeadOutputName) + `\s*!=\s*''$`)
 
+// bootstrapTrue matches the exact top-level conjunct that proves a direct
+// needed preparation job actually emitted bootstrap == 'true' before a
+// create-only branch push runs.
+var bootstrapTrue = regexp.MustCompile(`^needs\.(` + stepIDPattern + `)\.outputs\.` + regexp.QuoteMeta(bootstrapOutputName) + `\s*==\s*'true'$`)
+
+// leaseFailureMaskFault enforces the shared failure-masking refusals for both
+// TemplatePushOwnBranchLease and TemplatePushOwnBranchCreate: no
+// continue-on-error on the push job or push step, and no status functions or
+// needs.*.result on the push job or step's if.
+func leaseFailureMaskFault(job, step *yaml.Node, wording leaseFaultWording) string {
+	if hasContinueOnError(job) {
+		return "the job sets continue-on-error, which could mask " + wording.pushKind
+	}
+	if hasContinueOnError(step) {
+		return "the step sets continue-on-error, which could mask " + wording.pushKind
+	}
+	if cond := mappingValue(job, "if"); cond != nil {
+		if why := leaseIfFault("the job", cond.Value, wording); why != "" {
+			return why
+		}
+	}
+	if stepIf := stepIfText(step); stepIf != "" {
+		if why := leaseIfFault("the step", stepIf, wording); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+// prepJobFault verifies that a preparation job supplying a lease or bootstrap
+// output is credential-free and sets no continue-on-error on the job or step.
+func (c *queueChecker) prepJobFault(file, prepName, outputLabel string, prepJob, prepStep *yaml.Node) string {
+	if prepCred := c.creds[file][prepName]; prepCred.class != "" || len(prepCred.mints) > 0 || prepCred.tokenWrites {
+		return "reads " + outputLabel + " from jobs." + prepName + ", which may hold a credential; the preparation job must be credential-free"
+	}
+	if hasContinueOnError(prepJob) || hasContinueOnError(prepStep) {
+		return "reads " + outputLabel + " from jobs." + prepName + ", where continue-on-error could let a failed preparation job supply an empty output"
+	}
+	return ""
+}
+
 // exactLeaseFault enforces workflow-level safety invariants for
 // TemplatePushOwnBranchLease: no continue-on-error on the push job, push step,
 // or preparation job/step, no status functions or needs.*.result on the push
@@ -704,37 +748,63 @@ var expectedHeadNonEmpty = regexp.MustCompile(`^needs\.(` + stepIDPattern + `)\.
 // needs.<prepare>.outputs.expected_head with no disjunction, and a
 // credential-free preparation job.
 func (c *queueChecker) exactLeaseFault(file string, doc, job, step *yaml.Node, env map[string]string) string {
-	if hasContinueOnError(job) {
-		return "the job sets continue-on-error, which could mask a stale-lease push failure"
-	}
-	if hasContinueOnError(step) {
-		return "the step sets continue-on-error, which could mask a stale-lease push failure"
-	}
-	if cond := mappingValue(job, "if"); cond != nil {
-		if why := leaseIfFault("the job", cond.Value); why != "" {
-			return why
-		}
-	}
-	stepIf := stepIfText(step)
-	if stepIf != "" {
-		if why := leaseIfFault("the step", stepIf); why != "" {
-			return why
-		}
+	if why := leaseFailureMaskFault(job, step, exactLeaseWording); why != "" {
+		return why
 	}
 	prepName, prepJob, prepStep, why := (templateStep{doc: doc, job: job, env: env}).expectedHeadOutput()
 	if why != "" {
 		return why
 	}
-	if why := expectedHeadGuardFault(stepIf, prepName); why != "" {
+	if why := expectedHeadGuardFault(stepIfText(step), prepName); why != "" {
 		return why
 	}
-	if prepCred := c.creds[file][prepName]; prepCred.class != "" || len(prepCred.mints) > 0 || prepCred.tokenWrites {
-		return "reads " + TemplateEnvExpectedHead.String() + " from jobs." + prepName + ", which may hold a credential; the preparation job must be credential-free"
+	return c.prepJobFault(file, prepName, TemplateEnvExpectedHead.String(), prepJob, prepStep)
+}
+
+// createLeaseFault enforces workflow-level safety invariants for
+// TemplatePushOwnBranchCreate: no continue-on-error on the push job, push step,
+// or preparation job/step, no status functions or needs.*.result on the push
+// job or step's if, a mandatory push-step guard requiring
+// needs.<prepare>.outputs.bootstrap == 'true' with no disjunction, and a
+// credential-free preparation job that declares outputs.bootstrap from one of
+// its own step outputs.
+func (c *queueChecker) createLeaseFault(file string, doc, job, step *yaml.Node) string {
+	if why := leaseFailureMaskFault(job, step, createLeaseWording); why != "" {
+		return why
 	}
-	if hasContinueOnError(prepJob) || hasContinueOnError(prepStep) {
-		return "reads " + TemplateEnvExpectedHead.String() + " from jobs." + prepName + ", where continue-on-error could let a failed preparation job supply an empty output"
+	prepName, why := bootstrapGuardFault(stepIfText(step))
+	if why != "" {
+		return why
 	}
-	return ""
+	needs, err := needsList(job)
+	if err != nil || !slices.Contains(needs, prepName) {
+		return "its if reads needs." + prepName + ", which is not a job this job directly needs"
+	}
+	prepStep, _, ok := resolveOutput(doc, job, "needs."+prepName+".outputs."+bootstrapOutputName)
+	if !ok || prepStep == nil {
+		return "its if reads jobs." + prepName + "'s " + bootstrapOutputName + " output, which is not declared on jobs." + prepName + " from one of its own step outputs"
+	}
+	return c.prepJobFault(file, prepName, bootstrapOutputName, jobNode(doc, prepName), prepStep)
+}
+
+// bootstrapGuardFault requires the create-push step's if to carry the exact
+// top-level conjunct comparing needs.<prepare>.outputs.bootstrap to 'true'
+// with no disjunction.
+func bootstrapGuardFault(stepIf string) (string, string) {
+	if strings.TrimSpace(stepIf) == "" {
+		return "", "has no if guarding that needs.<prepare>.outputs." + bootstrapOutputName + " == 'true'; add `if: needs.<prepare>.outputs." + bootstrapOutputName + " == 'true'` so branch creation only runs when a preparation job proved the branch absent"
+	}
+	expr := stripIfExpression(stepIf)
+	if strings.Contains(expr, "||") {
+		return "", "its if holds a disjunction, which could run branch creation when needs.<prepare>.outputs." + bootstrapOutputName + " is not 'true'"
+	}
+	for _, conjunct := range splitConjuncts(expr) {
+		m := bootstrapTrue.FindStringSubmatch(trimOuterParens(conjunct))
+		if m != nil {
+			return m[1], ""
+		}
+	}
+	return "", "its if does not require needs.<prepare>.outputs." + bootstrapOutputName + " == 'true' as a top-level conjunct"
 }
 
 // expectedHeadGuardFault requires the push step's if to carry the exact

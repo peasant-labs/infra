@@ -220,7 +220,13 @@ SHA and build `./tools/release/cmd/release-intent`; they never import it.
   template, and say in the PR why the existing ones do not fit. The README's
   "What a consumer workflow may do with a credential" is the consumer-facing
   summary; keep it in step. A credential job runs on a literal
-  `policy.AllRunnerLabels` label and names its bot PR by its bot branch. A
+  `policy.AllRunnerLabels` label and names its bot PR by its bot branch. Bot
+  jobs may also use the typed lease-push templates: `push-own-branch-lease`
+  (update-only, guarded on `needs.<prepare>.outputs.expected_head != ''`) and
+  `push-own-branch-create` (create-only with an empty lease, guarded on
+  `needs.<prepare>.outputs.bootstrap == 'true'`, refusing `EXPECTED_HEAD` in
+  env), both with credential-free direct producers and no `continue-on-error`
+  or status-function/result bypasses. A
   tag-triggered publish job needs a tag-verify job, confined the same way: only
   the `policy.AllVerifySteps` shapes, `policy.AllVerifyActions` with
   `policy.AllVerifyInputs`, and `policy.AllVerifyEnvs` at their fixed values.
