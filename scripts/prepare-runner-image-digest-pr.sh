@@ -131,51 +131,68 @@ if [ "${pr_count}" -eq 1 ]; then
 fi
 
 expected_head=""
-remote_ref_line="$(git ls-remote --heads origin "refs/heads/${bot_branch}")"
-if [ -n "${remote_ref_line}" ]; then
-  line_count="$(printf '%s\n' "${remote_ref_line}" | wc -l)"
-  test "${line_count}" -eq 1 || {
-    echo "::error::ambiguous remote refs for ${bot_branch}"
-    exit 1
-  }
-  expected_head="${remote_ref_line%%$'\t'*}"
-  if [[ ! "${expected_head}" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "::error::invalid remote head OID for ${bot_branch}: ${expected_head}"
-    exit 1
-  fi
-  git fetch --no-tags origin "refs/heads/${bot_branch}:refs/remotes/origin/${bot_branch}"
-  test "$(git rev-parse "refs/remotes/origin/${bot_branch}")" = "${expected_head}" || {
-    echo "::error::fetched ${bot_branch} does not match ls-remote head ${expected_head}"
-    exit 1
-  }
-  if [ -n "${pr_head_oid}" ] && [ "${pr_head_oid}" != "${expected_head}" ]; then
-    echo "::error::open PR #${pr_number} head ${pr_head_oid} does not match remote branch head ${expected_head}"
-    exit 1
-  fi
-  merge_base="$(git merge-base "${base_sha}" "refs/remotes/origin/${bot_branch}")"
-  test -n "${merge_base}" || {
-    echo "::error::remote ${bot_branch} shares no history with ${canonical_branch}; refusing to overwrite unrelated branch"
-    exit 1
-  }
-  remote_commits="$(git rev-list --count "${merge_base}..refs/remotes/origin/${bot_branch}")"
-  test "${remote_commits}" -eq 1 || {
-    echo "::error::remote ${bot_branch} has ${remote_commits} commits ahead of merge-base; refusing to overwrite unrelated branch"
-    exit 1
-  }
-  remote_files="$(git diff --name-only "${merge_base}" "refs/remotes/origin/${bot_branch}")"
-  test "${remote_files}" = "${target_path}" || {
-    echo "::error::remote ${bot_branch} modifies unexpected paths (${remote_files}); refusing to overwrite unrelated branch"
-    exit 1
-  }
-  remote_numstat="$(git diff --numstat "${merge_base}" "refs/remotes/origin/${bot_branch}")"
-  test "${remote_numstat}" = $'1\t1\t'"${target_path}" || {
-    echo "::error::remote ${bot_branch} is not a one-line pin change; refusing to overwrite"
-    exit 1
-  }
-elif [ -n "${pr_number}" ]; then
-  echo "::error::open PR #${pr_number} exists without remote branch ${bot_branch}"
-  exit 1
-fi
+bootstrap="false"
+ls_remote_rc=0
+remote_ref_line="$(git ls-remote --exit-code --heads origin "refs/heads/${bot_branch}")" || ls_remote_rc=$?
+case "${ls_remote_rc}" in
+  0)
+    bootstrap="false"
+    test -n "${remote_ref_line}" || {
+      echo "::error::git ls-remote exited 0 with empty output for ${bot_branch}"
+      exit 1
+    }
+    line_count="$(printf '%s\n' "${remote_ref_line}" | wc -l)"
+    test "${line_count}" -eq 1 || {
+      echo "::error::ambiguous remote refs for ${bot_branch}"
+      exit 1
+    }
+    expected_head="${remote_ref_line%%$'\t'*}"
+    if [[ ! "${expected_head}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "::error::invalid remote head OID for ${bot_branch}: ${expected_head}"
+      exit 1
+    fi
+    git fetch --no-tags origin "refs/heads/${bot_branch}:refs/remotes/origin/${bot_branch}"
+    test "$(git rev-parse "refs/remotes/origin/${bot_branch}")" = "${expected_head}" || {
+      echo "::error::fetched ${bot_branch} does not match ls-remote head ${expected_head}"
+      exit 1
+    }
+    if [ -n "${pr_head_oid}" ] && [ "${pr_head_oid}" != "${expected_head}" ]; then
+      echo "::error::open PR #${pr_number} head ${pr_head_oid} does not match remote branch head ${expected_head}"
+      exit 1
+    fi
+    merge_base="$(git merge-base "${base_sha}" "refs/remotes/origin/${bot_branch}")"
+    test -n "${merge_base}" || {
+      echo "::error::remote ${bot_branch} shares no history with ${canonical_branch}; refusing to overwrite unrelated branch"
+      exit 1
+    }
+    remote_commits="$(git rev-list --count "${merge_base}..refs/remotes/origin/${bot_branch}")"
+    test "${remote_commits}" -eq 1 || {
+      echo "::error::remote ${bot_branch} has ${remote_commits} commits ahead of merge-base; refusing to overwrite unrelated branch"
+      exit 1
+    }
+    remote_files="$(git diff --name-only "${merge_base}" "refs/remotes/origin/${bot_branch}")"
+    test "${remote_files}" = "${target_path}" || {
+      echo "::error::remote ${bot_branch} modifies unexpected paths (${remote_files}); refusing to overwrite unrelated branch"
+      exit 1
+    }
+    remote_numstat="$(git diff --numstat "${merge_base}" "refs/remotes/origin/${bot_branch}")"
+    test "${remote_numstat}" = $'1\t1\t'"${target_path}" || {
+      echo "::error::remote ${bot_branch} is not a one-line pin change; refusing to overwrite"
+      exit 1
+    }
+    ;;
+  2)
+    bootstrap="true"
+    if [ -n "${pr_number}" ]; then
+      echo "::error::open PR #${pr_number} exists without remote branch ${bot_branch}"
+      exit 1
+    fi
+    ;;
+  *)
+    echo "::error::git ls-remote failed with exit code ${ls_remote_rc} for ${bot_branch}"
+    exit "${ls_remote_rc}"
+    ;;
+esac
 
 git checkout -q -B "${bot_branch}" "${base_sha}"
 bash "${script_dir}/prepare-runner-image-pin.sh" "${DIGEST}"
@@ -194,6 +211,7 @@ write_outputs() {
   local delim="GH_EOF_${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}"
   {
     echo "push=${push_val}"
+    echo "bootstrap=${bootstrap}"
     echo "digest=${DIGEST}"
     echo "base_sha=${base_sha}"
     echo "commit_sha=${commit_val}"

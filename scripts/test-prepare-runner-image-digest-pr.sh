@@ -196,6 +196,7 @@ gh_out="${case_dir}/github-output-1.txt"
 run_prepare "${case_dir}/work" "${case_dir}/runner-temp" "$gh_out" "$digest_new" "$main_sha" "$pr_json" >/dev/null
 
 test "$(get_output "$gh_out" push)" = "true"
+test "$(get_output "$gh_out" bootstrap)" = "false"
 test "$(get_output "$gh_out" digest)" = "$digest_new"
 test "$(get_output "$gh_out" base_sha)" = "$main_sha"
 test "$(get_output "$gh_out" expected_head)" = "$old_head"
@@ -234,6 +235,7 @@ gh_out2="${case_dir}/github-output-2.txt"
 : > "$gh_out2"
 run_prepare "${case_dir}/work2" "${case_dir}/runner-temp-2" "$gh_out2" "$digest_new" "$main_sha" "$pr_json" >/dev/null
 test "$(get_output "$gh_out2" push)" = "false"
+test "$(get_output "$gh_out2" bootstrap)" = "false"
 test "$(get_output "$gh_out2" digest)" = "$digest_new"
 test "$(get_output "$gh_out2" commit_sha)" = "$prepared_oid"
 test "$(get_output "$gh_out2" expected_head)" = "$prepared_oid"
@@ -266,8 +268,8 @@ fi
 test "$(git -C "${case_dir}/remote.git" rev-parse refs/heads/automation/runner-image-digest)" = "$concurrent_head"
 printf 'PASS: stale-lease-refusal\n'
 
-# 4. Absent branch: prepares bundle with blank expected_head so update-pr App job does not run.
-case_dir="$(setup_case absent-branch)"
+# 4. Absent branch: bootstrap=true, real empty-lease create push, and second create refusal.
+case_dir="$(setup_case absent-branch-bootstrap)"
 main_sha="$(git -C "${case_dir}/remote.git" rev-parse refs/heads/main)"
 pr_json="${case_dir}/pr.json"
 printf '[]\n' > "$pr_json"
@@ -275,11 +277,90 @@ gh_out="${case_dir}/github-output.txt"
 : > "$gh_out"
 run_prepare "${case_dir}/work" "${case_dir}/runner-temp" "$gh_out" "$digest_new" "$main_sha" "$pr_json" >/dev/null
 test "$(get_output "$gh_out" push)" = "true"
+test "$(get_output "$gh_out" bootstrap)" = "true"
 test -z "$(get_output "$gh_out" expected_head)"
 test -z "$(get_output "$gh_out" pr_number)"
+prepared_oid="$(get_output "$gh_out" commit_sha)"
+if [[ ! "$prepared_oid" =~ ^[0-9a-f]{40}$ ]]; then
+  printf 'FAIL: invalid bootstrap commit_sha: %s\n' "$prepared_oid" >&2
+  exit 1
+fi
 bundle_path="${case_dir}/runner-temp/runner-image-bundle/runner-image-digest.bundle"
 git -C "${case_dir}/app" bundle verify "$bundle_path" >/dev/null
-printf 'PASS: absent-branch-no-app-write\n'
+git -C "${case_dir}/app" fetch -q --no-tags "$bundle_path" refs/heads/automation/runner-image-digest:refs/heads/automation/runner-image-digest
+git -C "${case_dir}/app" push -q --force-with-lease="refs/heads/automation/runner-image-digest:" origin refs/heads/automation/runner-image-digest:refs/heads/automation/runner-image-digest
+test "$(git -C "${case_dir}/remote.git" rev-parse refs/heads/automation/runner-image-digest)" = "$prepared_oid"
+
+# Second create attempt after branch exists must be refused by Git and leave head unchanged.
+git clone -q "${case_dir}/remote.git" "${case_dir}/app2"
+git -C "${case_dir}/app2" checkout -q -B automation/runner-image-digest origin/main
+bash "${case_dir}/app2/scripts/prepare-runner-image-pin.sh" "$digest_alt" >/dev/null
+git -C "${case_dir}/app2" config user.name peasant-release-bot
+git -C "${case_dir}/app2" config user.email bots@peasant-labs.invalid
+git -C "${case_dir}/app2" add -- modules/nixos/services/github-runner/default.nix
+git -C "${case_dir}/app2" commit -q -m "chore(runner-image): competing bootstrap"
+if git -C "${case_dir}/app2" push -q --force-with-lease="refs/heads/automation/runner-image-digest:" origin refs/heads/automation/runner-image-digest:refs/heads/automation/runner-image-digest 2>/dev/null; then
+  printf 'FAIL: second empty-lease create push unexpectedly succeeded\n' >&2
+  exit 1
+fi
+test "$(git -C "${case_dir}/remote.git" rev-parse refs/heads/automation/runner-image-digest)" = "$prepared_oid"
+printf 'PASS: absent-branch-bootstrap-and-second-create-refusal\n'
+
+# 4b. ls-remote failure (e.g. unreachable remote, exit 128) fails the script.
+case_dir="$(setup_case ls-remote-failure)"
+main_sha="$(git -C "${case_dir}/remote.git" rev-parse refs/heads/main)"
+pr_json="${case_dir}/pr.json"
+printf '[]\n' > "$pr_json"
+gh_out="${case_dir}/github-output.txt"
+: > "$gh_out"
+real_git="$(command -v git)"
+ls_stub_bin="${case_dir}/ls-stub-bin"
+mkdir -p "$ls_stub_bin"
+cat > "${ls_stub_bin}/git" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "ls-remote" ]; then
+  exit 128
+fi
+exec "${real_git}" "\$@"
+EOF
+chmod +x "${ls_stub_bin}/git"
+if (
+  cd "${case_dir}/work"
+  env \
+    PATH="${ls_stub_bin}:${stub_bin}:${PATH}" \
+    GH_STUB_RESPONSE_FILE="$pr_json" \
+    GITHUB_REPOSITORY="peasant-labs/infra" \
+    DEFAULT_BRANCH="main" \
+    GITHUB_REF="refs/heads/main" \
+    GITHUB_SHA="$main_sha" \
+    GITHUB_OUTPUT="$gh_out" \
+    GITHUB_RUN_ID="1001" \
+    GITHUB_RUN_ATTEMPT="1" \
+    RUNNER_TEMP="${case_dir}/runner-temp" \
+    DIGEST="$digest_new" \
+    GH_TOKEN="stub-token" \
+    bash scripts/prepare-runner-image-digest-pr.sh
+) >/dev/null 2>&1; then
+  printf 'FAIL: ls-remote failure unexpectedly succeeded\n' >&2
+  exit 1
+fi
+test ! -s "$gh_out"
+printf 'PASS: ls-remote-failure\n'
+
+# 4c. Open PR with no remote bot branch (ls-remote exit 2) fails and writes no outputs.
+case_dir="$(setup_case open-pr-without-remote-branch-refusal)"
+main_sha="$(git -C "${case_dir}/remote.git" rev-parse refs/heads/main)"
+pr_json="${case_dir}/pr.json"
+write_pr_json "$pr_json" 42 "$main_sha" "peasant-labs-releaser[bot]" "Bot"
+gh_out="${case_dir}/github-output.txt"
+: > "$gh_out"
+if run_prepare "${case_dir}/work" "${case_dir}/runner-temp" "$gh_out" "$digest_new" "$main_sha" "$pr_json" >/dev/null 2>&1; then
+  printf 'FAIL: open-pr-without-remote-branch-refusal unexpectedly succeeded\n' >&2
+  exit 1
+fi
+test ! -s "$gh_out"
+test ! -e "${case_dir}/runner-temp/runner-image-bundle"
+printf 'PASS: open-pr-without-remote-branch-refusal\n'
 
 # 5. Wrong author refusals (human, wrong bot, missing [bot] suffix, User type on [bot] login).
 expect_prepare_failure() {
