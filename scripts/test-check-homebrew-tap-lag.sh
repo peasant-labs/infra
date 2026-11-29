@@ -308,4 +308,70 @@ write_atom_feed "$STUB_ATOM_FILE" "v0.18.2" "$published_at"
 run_case "fetch_fail_cask" 2 "$now_lagging"
 assert_contains "${case_dir}/stdout" "::error::failed to fetch Casks/peasant.rb" "fetch_fail_cask"
 
+# 16. exact tag match when similar tags (v0.24.01, v10.24.0) are also in the feed
+case_dir="${tmp_root}/exact_tag_match_among_similar"
+mkdir -p "$case_dir"
+export STUB_REDIRECT_FAIL=0 STUB_ATOM_FAIL=0 STUB_CASK_FAIL=0
+export STUB_REDIRECT_URL="https://github.com/peasant-labs/peasant/releases/tag/v0.24.0"
+export STUB_ATOM_FILE="${case_dir}/releases.atom"
+export STUB_CASK_FILE="${case_dir}/peasant.rb"
+cat > "$STUB_ATOM_FILE" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>tag:github.com,2008:https://github.com/peasant-labs/peasant/releases</id>
+  <updated>${published_at}</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/1321556788/v0.24.01</id>
+    <updated>2023-11-14T20:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/peasant-labs/peasant/releases/tag/v0.24.01"/>
+    <title>v0.24.01</title>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1321556788/v10.24.0</id>
+    <updated>2023-11-14T20:05:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/peasant-labs/peasant/releases/tag/v10.24.0"/>
+    <title>v10.24.0</title>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1321556788/v0.24.0</id>
+    <updated>${published_at}</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/peasant-labs/peasant/releases/tag/v0.24.0"/>
+    <title>v0.24.0</title>
+  </entry>
+</feed>
+EOF
+printf 'cask "peasant" do\n  version "0.23.0"\nend\n' > "$STUB_CASK_FILE"
+run_case "exact_tag_match_among_similar" 0 "$now_within_grace"
+assert_contains "${case_dir}/stdout" "outcome=within-grace source=0.24.0 tap=0.23.0 published_at=${published_at} lag_minutes=30" "exact_tag_match_among_similar"
+
+# 17. only similar tags (v0.24.01, v10.24.0) present, target v0.24.0 absent (fail closed, exit 2)
+case_dir="${tmp_root}/similar_tags_only_fail_closed"
+mkdir -p "$case_dir"
+export STUB_REDIRECT_FAIL=0 STUB_ATOM_FAIL=0 STUB_CASK_FAIL=0
+export STUB_REDIRECT_URL="https://github.com/peasant-labs/peasant/releases/tag/v0.24.0"
+export STUB_ATOM_FILE="${case_dir}/releases.atom"
+export STUB_CASK_FILE="${case_dir}/peasant.rb"
+cat > "$STUB_ATOM_FILE" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>tag:github.com,2008:https://github.com/peasant-labs/peasant/releases</id>
+  <updated>2023-11-14T20:05:00Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/1321556788/v0.24.01</id>
+    <updated>2023-11-14T20:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/peasant-labs/peasant/releases/tag/v0.24.01"/>
+    <title>v0.24.01</title>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1321556788/v10.24.0</id>
+    <updated>2023-11-14T20:05:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/peasant-labs/peasant/releases/tag/v10.24.0"/>
+    <title>v10.24.0</title>
+  </entry>
+</feed>
+EOF
+printf 'cask "peasant" do\n  version "0.23.0"\nend\n' > "$STUB_CASK_FILE"
+run_case "similar_tags_only_fail_closed" 2 "$now_within_grace"
+assert_contains "${case_dir}/stdout" "::error::release tag v0.24.0 was not found" "similar_tags_only_fail_closed"
+
 printf 'PASS: all check-homebrew-tap-lag.sh tests passed\n'
