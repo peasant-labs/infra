@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -24,6 +25,7 @@ type fixturePage struct {
 	Status     int             `yaml:"status"`
 	TotalCount int             `yaml:"totalCount"`
 	Runners    []fixtureRunner `yaml:"runners"`
+	RawBody    string          `yaml:"rawBody"`
 }
 
 type fixtureCase struct {
@@ -101,6 +103,10 @@ func TestListRunners(t *testing.T) {
 				pagesRequested++
 				p := tc.Pages[pageNum-1]
 				w.WriteHeader(p.Status)
+				if p.RawBody != "" {
+					_, _ = w.Write([]byte(p.RawBody))
+					return
+				}
 				runners := make([]Runner, 0, len(p.Runners))
 				for _, fr := range p.Runners {
 					runners = append(runners, Runner{Name: fr.Name, Status: fr.Status, Busy: fr.Busy})
@@ -169,5 +175,58 @@ func TestOrgFromURL(t *testing.T) {
 	}
 	if _, err := OrgFromURL("https://github.com/peasant-labs/infra"); err == nil {
 		t.Fatal("expected error for repo URL instead of org URL")
+	}
+}
+
+func TestListRunnersTimeoutOnHungServer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	c, err := New(Config{
+		Org:        "peasant-labs",
+		Tokens:     tokenStub{},
+		BaseURL:    server.URL,
+		HTTPClient: server.Client(),
+		Timeout:    50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := c.ListRunners(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ListRunners err = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestListRunnersTransportError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	baseURL := server.URL
+	client := server.Client()
+	server.Close()
+
+	c, err := New(Config{
+		Org:        "peasant-labs",
+		Tokens:     tokenStub{},
+		BaseURL:    baseURL,
+		HTTPClient: client,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := c.ListRunners(context.Background()); err == nil {
+		t.Fatal("expected transport error against closed server")
+	}
+}
+
+func TestNewValidation(t *testing.T) {
+	if _, err := New(Config{Org: "", Tokens: tokenStub{}}); err == nil {
+		t.Fatal("expected error for empty org")
+	}
+	if _, err := New(Config{Org: "peasant-labs", Tokens: nil}); err == nil {
+		t.Fatal("expected error for nil tokens")
+	}
+	if _, err := New(Config{Org: "peasant-labs", Tokens: tokenStub{}, Timeout: -time.Second}); err == nil {
+		t.Fatal("expected error for negative timeout")
 	}
 }

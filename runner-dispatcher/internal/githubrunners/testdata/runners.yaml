@@ -43,3 +43,10 @@
       runners: []
   wantPages: 1
   wantErr: true
+
+- name: malformed json on 200 fails closed
+  pages:
+    - status: 200
+      rawBody: "{not-json"
+  wantPages: 1
+  wantErr: true

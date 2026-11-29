@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // TokenSource provides a bearer token for the GitHub API.
@@ -32,6 +33,8 @@ type Config struct {
 	Tokens     TokenSource
 	BaseURL    string
 	HTTPClient *http.Client
+	// Timeout bounds one ListRunners call (including pagination). Defaults to 30s.
+	Timeout time.Duration
 }
 
 // Client lists organization runner registrations over the GitHub REST API.
@@ -47,11 +50,17 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Tokens == nil {
 		return nil, errors.New("githubrunners: token source is required")
 	}
+	if cfg.Timeout < 0 {
+		return nil, errors.New("githubrunners: timeout must not be negative")
+	}
+	if cfg.Timeout == 0 {
+		cfg.Timeout = 30 * time.Second
+	}
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = "https://api.github.com"
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = http.DefaultClient
+		cfg.HTTPClient = &http.Client{Timeout: cfg.Timeout}
 	}
 	return &Client{cfg: cfg}, nil
 }
@@ -73,6 +82,9 @@ func OrgFromURL(rawURL string) (string, error) {
 // ListRunners returns all runner registrations for the configured organization,
 // paginating through GET /orgs/{org}/actions/runners.
 func (c *Client) ListRunners(ctx context.Context) ([]Runner, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
+	defer cancel()
+
 	token, err := c.cfg.Tokens.Token(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("githubrunners: token: %w", err)

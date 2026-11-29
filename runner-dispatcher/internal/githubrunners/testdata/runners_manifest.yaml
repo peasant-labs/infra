@@ -4,3 +4,4 @@ requiredNames:
   - paginated response fetches all pages
   - empty runners list
   - api error fails closed
+  - malformed json on 200 fails closed
