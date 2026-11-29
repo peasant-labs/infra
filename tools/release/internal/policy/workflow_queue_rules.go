@@ -49,40 +49,59 @@ func (c *queueChecker) checkTitleGuard() {
 		if job == nil {
 			continue
 		}
-		if cond := mappingValue(job, "if"); cond != nil {
-			c.emit(QueueRuleTitleGuard, req.Workflow, req.Job,
-				"the guard job has a job-level if during merge-queue policy validation. Drop it so the full check runs on every event, including an edited PR body that changes no commit")
-		}
 		c.checkGuardActivityTypes(req, doc)
-		if hasContinueOnError(job) {
-			c.emit(QueueRuleTitleGuard, req.Workflow, req.Job,
-				"the guard job sets continue-on-error during merge-queue policy validation. Drop the key so a failed check stays red instead of passing the queue; GitHub evaluates it as a value, and an expression such as ${{ fromJSON('true') }} makes it true")
-		}
-		for i, step := range stepsOf(job) {
-			if hasContinueOnError(step) {
-				c.emit(QueueRuleTitleGuard, req.Workflow, req.Job,
-					stepLabel(req.Job, i, step)+" sets continue-on-error during merge-queue policy validation. Drop the key so a failed check stays red instead of passing the queue; GitHub evaluates it as a value, and an expression such as ${{ fromJSON('true') }} makes it true")
-			}
-		}
-		for _, scalar := range fileScalars(doc) {
-			if strings.Contains(scalar, "github.event.action") || strings.Contains(scalar, "github.event.changes") {
-				c.emit(QueueRuleTitleGuard, req.Workflow, req.Job,
-					"the guard workflow reads "+eventRead(scalar)+" during merge-queue policy validation. Never read the action or the changed-file list here: a body edit changes no commit, so a skipped run would replace a red check with green; check the title from git on every event")
-				break
-			}
-			if strings.Contains(scalar, "GITHUB_EVENT_PATH") {
-				c.emit(QueueRuleTitleGuard, req.Workflow, req.Job,
-					"the guard workflow reads the event file during merge-queue policy validation. Read titles and SHAs from git through the tool's arguments instead, so a re-run of an old event cannot replace a newer result")
-				break
-			}
-		}
-		for _, name := range eventNameMisuse(doc) {
-			c.emit(QueueRuleTitleGuard, req.Workflow, req.Job,
-				"the guard workflow tests github.event_name in "+name+" during merge-queue policy validation. Test the event name only in a step-level if or in the concurrency expression")
-		}
+		c.checkGuardJobNoEarlyExit(req.Workflow, req.Job, job)
+		c.checkGuardEventReads(req.Workflow, req.Job, doc)
+		c.checkGuardEventNameMisuse(req.Workflow, req.Job, doc, jobNames(doc))
 	}
 	for _, req := range gated {
 		c.checkGatedTitleGuard(req)
+	}
+}
+
+// checkGuardJobNoEarlyExit enforces that a guard job carries no job-level if
+// and that neither the job nor any of its steps sets continue-on-error.
+func (c *queueChecker) checkGuardJobNoEarlyExit(workflow, jobName string, job *yaml.Node) {
+	if cond := mappingValue(job, "if"); cond != nil {
+		c.emit(QueueRuleTitleGuard, workflow, jobName,
+			"the guard job has a job-level if during merge-queue policy validation. Drop it so the full check runs on every event, including an edited PR body that changes no commit")
+	}
+	if hasContinueOnError(job) {
+		c.emit(QueueRuleTitleGuard, workflow, jobName,
+			"the guard job sets continue-on-error during merge-queue policy validation. Drop the key so a failed check stays red instead of passing the queue; GitHub evaluates it as a value, and an expression such as ${{ fromJSON('true') }} makes it true")
+	}
+	for i, step := range stepsOf(job) {
+		if hasContinueOnError(step) {
+			c.emit(QueueRuleTitleGuard, workflow, jobName,
+				stepLabel(jobName, i, step)+" sets continue-on-error during merge-queue policy validation. Drop the key so a failed check stays red instead of passing the queue; GitHub evaluates it as a value, and an expression such as ${{ fromJSON('true') }} makes it true")
+		}
+	}
+}
+
+// checkGuardEventReads rejects reads of github.event.action,
+// github.event.changes, or GITHUB_EVENT_PATH anywhere in the guard workflow.
+func (c *queueChecker) checkGuardEventReads(workflow, jobName string, doc *yaml.Node) {
+	for _, scalar := range fileScalars(doc) {
+		if strings.Contains(scalar, "github.event.action") || strings.Contains(scalar, "github.event.changes") {
+			c.emit(QueueRuleTitleGuard, workflow, jobName,
+				"the guard workflow reads "+eventRead(scalar)+" during merge-queue policy validation. Never read the action or the changed-file list here: a body edit changes no commit, so a skipped run would replace a red check with green; check the title from git on every event")
+			break
+		}
+		if strings.Contains(scalar, "GITHUB_EVENT_PATH") {
+			c.emit(QueueRuleTitleGuard, workflow, jobName,
+				"the guard workflow reads the event file during merge-queue policy validation. Read titles and SHAs from git through the tool's arguments instead, so a re-run of an old event cannot replace a newer result")
+			break
+		}
+	}
+}
+
+// checkGuardEventNameMisuse emits a diagnostic for each location outside
+// step-level ifs and concurrency where the workflow header or the named jobs
+// test github.event_name.
+func (c *queueChecker) checkGuardEventNameMisuse(workflow, jobName string, doc *yaml.Node, jobs []string) {
+	for _, name := range eventNameMisuseForJobs(doc, jobs) {
+		c.emit(QueueRuleTitleGuard, workflow, jobName,
+			"the guard workflow tests github.event_name in "+name+" during merge-queue policy validation. Test the event name only in a step-level if or in the concurrency expression")
 	}
 }
 
@@ -122,6 +141,13 @@ func (c *queueChecker) checkGuardActivityTypes(req RequiredContext, doc *yaml.No
 // ifs, run blocks, and the workflow header. Step-level ifs and the
 // concurrency subtree are the two allowed scopes.
 func eventNameMisuse(doc *yaml.Node) []string {
+	return eventNameMisuseForJobs(doc, jobNames(doc))
+}
+
+// eventNameMisuseForJobs checks the workflow header and the named jobs for
+// github.event_name outside step-level ifs and concurrency. Unrelated jobs in
+// a combined CI workflow may legitimately branch on github.event_name.
+func eventNameMisuseForJobs(doc *yaml.Node, jobs []string) []string {
 	var out []string
 	for _, scalar := range docScalarsExcept(doc, "jobs", "concurrency", workflowKeyOn) {
 		if strings.Contains(scalar, "github.event_name") {
@@ -129,8 +155,11 @@ func eventNameMisuse(doc *yaml.Node) []string {
 			break
 		}
 	}
-	for _, jobName := range jobNames(doc) {
+	for _, jobName := range jobs {
 		job := jobNode(doc, jobName)
+		if job == nil {
+			continue
+		}
 		for i := 0; i+1 < len(job.Content); i += 2 {
 			key, val := job.Content[i].Value, job.Content[i+1]
 			switch key {

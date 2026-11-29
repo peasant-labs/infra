@@ -43,18 +43,7 @@ func (c *queueChecker) checkGatedTitleGuard(req RequiredContext) {
 		return
 	}
 	c.checkGuardActivityTypes(req, doc)
-	for _, scalar := range fileScalars(doc) {
-		if strings.Contains(scalar, "github.event.action") || strings.Contains(scalar, "github.event.changes") {
-			c.emit(QueueRuleTitleGuard, req.Workflow, req.GuardJob,
-				"the guard workflow reads "+eventRead(scalar)+" during merge-queue policy validation. Never read the action or the changed-file list here: a body edit changes no commit, so a skipped run would replace a red check with green; check the title from git on every event")
-			break
-		}
-		if strings.Contains(scalar, "GITHUB_EVENT_PATH") {
-			c.emit(QueueRuleTitleGuard, req.Workflow, req.GuardJob,
-				"the guard workflow reads the event file during merge-queue policy validation. Read titles and SHAs from git through the tool's arguments instead, so a re-run of an old event cannot replace a newer result")
-			break
-		}
-	}
+	c.checkGuardEventReads(req.Workflow, req.GuardJob, doc)
 
 	guardJob := jobNode(doc, req.GuardJob)
 	switch {
@@ -65,26 +54,10 @@ func (c *queueChecker) checkGatedTitleGuard(req RequiredContext) {
 		c.emit(QueueRuleTitleGuard, req.Workflow, req.GuardJob,
 			"the guard job calls a reusable workflow during merge-queue policy validation. Define the title-guard steps directly in "+req.Workflow+" so every step and event condition can be checked")
 	default:
-		if cond := mappingValue(guardJob, "if"); cond != nil {
-			c.emit(QueueRuleTitleGuard, req.Workflow, req.GuardJob,
-				"the guard job has a job-level if during merge-queue policy validation. Drop it so the full check runs on every event, including an edited PR body that changes no commit")
-		}
-		if hasContinueOnError(guardJob) {
-			c.emit(QueueRuleTitleGuard, req.Workflow, req.GuardJob,
-				"the guard job sets continue-on-error during merge-queue policy validation. Drop the key so a failed check stays red instead of passing the queue; GitHub evaluates it as a value, and an expression such as ${{ fromJSON('true') }} makes it true")
-		}
-		for i, step := range stepsOf(guardJob) {
-			if hasContinueOnError(step) {
-				c.emit(QueueRuleTitleGuard, req.Workflow, req.GuardJob,
-					stepLabel(req.GuardJob, i, step)+" sets continue-on-error during merge-queue policy validation. Drop the key so a failed check stays red instead of passing the queue; GitHub evaluates it as a value, and an expression such as ${{ fromJSON('true') }} makes it true")
-			}
-		}
+		c.checkGuardJobNoEarlyExit(req.Workflow, req.GuardJob, guardJob)
 		upstream := c.checkGatedGuardUpstream(req, doc, guardJob)
 		checkedJobs := append([]string{req.GuardJob}, upstream...)
-		for _, where := range eventNameMisuseForJobs(doc, checkedJobs) {
-			c.emit(QueueRuleTitleGuard, req.Workflow, req.GuardJob,
-				"the guard workflow tests github.event_name in "+where+" during merge-queue policy validation. Test the event name only in a step-level if or in the concurrency expression")
-		}
+		c.checkGuardEventNameMisuse(req.Workflow, req.GuardJob, doc, checkedJobs)
 		c.checkGatedGuardRunsCheckTitle(req, guardJob)
 	}
 
@@ -154,53 +127,6 @@ func (c *queueChecker) checkGatedGuardUpstream(req RequiredContext, doc, guardJo
 	}
 	walk(req.GuardJob, guardJob)
 	return upstream
-}
-
-// eventNameMisuseForJobs checks the workflow header and the named jobs for
-// github.event_name outside step-level ifs and concurrency. Unrelated jobs in
-// a combined CI workflow may legitimately branch on github.event_name.
-func eventNameMisuseForJobs(doc *yaml.Node, jobs []string) []string {
-	var out []string
-	for _, scalar := range docScalarsExcept(doc, "jobs", "concurrency", workflowKeyOn) {
-		if strings.Contains(scalar, "github.event_name") {
-			out = append(out, "the workflow header")
-			break
-		}
-	}
-	for _, jobName := range jobs {
-		job := jobNode(doc, jobName)
-		if job == nil {
-			continue
-		}
-		for i := 0; i+1 < len(job.Content); i += 2 {
-			key, val := job.Content[i].Value, job.Content[i+1]
-			switch key {
-			case "concurrency", "steps":
-				continue
-			}
-			for _, scalar := range nodeScalars(val) {
-				if strings.Contains(scalar, "github.event_name") {
-					out = append(out, "jobs."+jobName+"."+key)
-					break
-				}
-			}
-		}
-		for _, step := range stepsOf(job) {
-			for i := 0; i+1 < len(step.Content); i += 2 {
-				key, val := step.Content[i].Value, step.Content[i+1]
-				if key == "if" {
-					continue
-				}
-				for _, scalar := range nodeScalars(val) {
-					if strings.Contains(scalar, "github.event_name") {
-						out = append(out, "a step "+key+" in jobs."+jobName)
-						break
-					}
-				}
-			}
-		}
-	}
-	return out
 }
 
 // checkGatedGuardRunsCheckTitle requires the gated guard job to invoke
