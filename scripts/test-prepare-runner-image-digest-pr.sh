@@ -26,6 +26,24 @@ done
 tmp_root="$(mktemp -d)"
 trap 'rm -rf "$tmp_root"' EXIT
 
+release_intent_bin="${RELEASE_INTENT:-}"
+if [ -n "$release_intent_bin" ]; then
+  if [ ! -x "$release_intent_bin" ]; then
+    printf 'FAIL: RELEASE_INTENT is not executable: %s\n' "$release_intent_bin" >&2
+    exit 1
+  fi
+else
+  if ! command -v go >/dev/null 2>&1; then
+    printf 'FAIL: required tool not found on PATH: go\n' >&2
+    exit 1
+  fi
+  release_intent_bin="${tmp_root}/release-intent"
+  GOFLAGS=-mod=readonly go build -C "${repo_root}/tools/release" -o "$release_intent_bin" ./cmd/release-intent
+fi
+
+bot_author="app/peasant-labs-releaser"
+bot_branch="automation/runner-image-digest"
+
 stub_bin="${tmp_root}/stub-bin"
 mkdir -p "$stub_bin"
 cat > "${stub_bin}/gh" <<'EOF'
@@ -184,6 +202,33 @@ get_output() {
   awk -F= -v k="$key" '$1 == k { print substr($0, index($0, "=") + 1); exit }' "$output_file"
 }
 
+assert_digest_pr_title_and_kind() {
+  local repo_dir="$1"
+  local base_sha="$2"
+  local head_sha="$3"
+  local gh_out="$4"
+  local manifest_path="$5"
+
+  local pr_title
+  pr_title="$(jq -r '.title' "$manifest_path")"
+  test -n "$pr_title"
+  test "$pr_title" = "$(get_output "$gh_out" title)"
+
+  local classify_out
+  classify_out="$(
+    cd "$repo_dir"
+    "$release_intent_bin" classify --author "$bot_author" --head-branch "$bot_branch" --rev "$base_sha"
+  )"
+  test "$classify_out" = "kind=runner-image"
+
+  local check_out
+  check_out="$(
+    cd "$repo_dir"
+    printf '%s' "$pr_title" | "$release_intent_bin" check-title --base "$base_sha" --head "$head_sha" --author "$bot_author" --head-branch "$bot_branch"
+  )"
+  test "$check_out" = "error="
+}
+
 # 1. Positive update + real bundle verify/fetch + real lease push + 2. Idempotence
 case_dir="$(setup_case positive-and-idempotent)"
 main_sha="$(git -C "${case_dir}/remote.git" rev-parse refs/heads/main)"
@@ -225,7 +270,25 @@ test "$fetched_oid" = "$prepared_oid"
 git -C "${case_dir}/app" show "${fetched_oid}:modules/nixos/services/github-runner/default.nix" | grep -Fq "quay.io/peasant-labs/github-runner@${digest_new}"
 git -C "${case_dir}/app" push -q --force-with-lease="refs/heads/automation/runner-image-digest:${old_head}" origin refs/heads/automation/runner-image-digest:refs/heads/automation/runner-image-digest
 test "$(git -C "${case_dir}/remote.git" rev-parse refs/heads/automation/runner-image-digest)" = "$prepared_oid"
+assert_digest_pr_title_and_kind "${case_dir}/app" "$main_sha" "$prepared_oid" "$gh_out" "$manifest_path"
 printf 'PASS: positive-update\n'
+
+# Negative self-check: mutated title with a release level fails check-title, and non-bot author is not classified as runner-image.
+positive_title="$(jq -r '.title' "$manifest_path")"
+mutated_title="${positive_title/:/[patch]:}"
+if (
+  cd "${case_dir}/app"
+  printf '%s' "$mutated_title" | "$release_intent_bin" check-title --base "$main_sha" --head "$prepared_oid" --author "$bot_author" --head-branch "$bot_branch"
+) >/dev/null 2>&1; then
+  printf 'FAIL: mutated title with release level unexpectedly passed check-title\n' >&2
+  exit 1
+fi
+non_bot_kind="$(
+  cd "${case_dir}/app"
+  "$release_intent_bin" classify --author "octocat" --head-branch "$bot_branch" --rev "$main_sha"
+)"
+test "$non_bot_kind" != "kind=runner-image"
+printf 'PASS: digest-pr-title-negative-self-check\n'
 
 # 2. Idempotence: second run with same digest and updated PR head must be push=false with no bundle.
 git clone -q "${case_dir}/remote.git" "${case_dir}/work2"
@@ -286,10 +349,12 @@ if [[ ! "$prepared_oid" =~ ^[0-9a-f]{40}$ ]]; then
   exit 1
 fi
 bundle_path="${case_dir}/runner-temp/runner-image-bundle/runner-image-digest.bundle"
+manifest_path="${case_dir}/runner-temp/runner-image-bundle/manifest.json"
 git -C "${case_dir}/app" bundle verify "$bundle_path" >/dev/null
 git -C "${case_dir}/app" fetch -q --no-tags "$bundle_path" refs/heads/automation/runner-image-digest:refs/heads/automation/runner-image-digest
 git -C "${case_dir}/app" push -q --force-with-lease="refs/heads/automation/runner-image-digest:" origin refs/heads/automation/runner-image-digest:refs/heads/automation/runner-image-digest
 test "$(git -C "${case_dir}/remote.git" rev-parse refs/heads/automation/runner-image-digest)" = "$prepared_oid"
+assert_digest_pr_title_and_kind "${case_dir}/app" "$main_sha" "$prepared_oid" "$gh_out" "$manifest_path"
 
 # Second create attempt after branch exists must be refused by Git and leave head unchanged.
 git clone -q "${case_dir}/remote.git" "${case_dir}/app2"
