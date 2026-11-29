@@ -104,6 +104,16 @@ in
       description = "Parent directory holding one JIT directory per VM slot.";
     };
 
+    bootGrace = lib.mkOption {
+      type = lib.types.str;
+      default = "10m";
+      description = ''
+        How long an active VM unit may run without an online or busy runner
+        registration before the dispatcher treats the slot as wedged and
+        reclaims it. Go duration string (for example "10m"); "0" disables.
+      '';
+    };
+
     heartbeatRepo = lib.mkOption {
       type = lib.types.str;
       default = "peasant-labs/infra";
@@ -251,6 +261,7 @@ in
               # lines, so the binary would receive its own shell path instead
               # of a format verb. %% survives to the process as %s.
               "-vm-virtiofsd-template" "microvm-virtiofsd@%%s.service"
+              "-vm-boot-grace" cfg.bootGrace
               "-heartbeat-repo" cfg.heartbeatRepo
               "-heartbeat-variable" cfg.heartbeatVariable
               # Bound the shutdown wait for in-flight jobs so a rebuild is not

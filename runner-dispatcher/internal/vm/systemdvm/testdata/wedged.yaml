@@ -1,0 +1,105 @@
+# Cases for systemdvm.Driver.List wedged-slot detection.
+- name: young slot with no registration stays busy
+  bootGrace: 10m
+  unitAge: 2m
+  runners: []
+  wantState: busy
+  wantRunnerCalls: 0
+
+- name: old slot with online registration stays busy
+  bootGrace: 10m
+  unitAge: 15m
+  runners:
+    - { name: runner-vm-1-5cc095a6, status: online, busy: false }
+  wantState: busy
+  wantRunnerCalls: 1
+
+- name: old slot with busy registration stays busy
+  bootGrace: 10m
+  unitAge: 15m
+  runners:
+    - { name: runner-vm-1-5cc095a6, status: offline, busy: true }
+  wantState: busy
+  wantRunnerCalls: 1
+
+- name: old slot with stale offline and healthy online registration stays busy
+  bootGrace: 10m
+  unitAge: 15m
+  runners:
+    - { name: runner-vm-1-11111111, status: offline, busy: false }
+    - { name: runner-vm-1-22222222, status: online, busy: false }
+  wantState: busy
+  wantRunnerCalls: 1
+
+- name: old slot with only offline registrations is reported exited
+  bootGrace: 10m
+  unitAge: 15m
+  runners:
+    - { name: runner-vm-1-11111111, status: offline, busy: false }
+  wantState: exited
+  wantRunnerCalls: 1
+  wantWarnSubstr: no online or busy runner registration after boot grace
+
+- name: old activating unit with no registration is reported exited
+  bootGrace: 10m
+  unitState: activating
+  unitAge: 15m
+  runners: []
+  wantState: exited
+  wantRunnerCalls: 1
+  wantWarnSubstr: no online or busy runner registration after boot grace
+
+- name: registration for another slot prefix does not keep slot healthy
+  bootGrace: 10m
+  unitAge: 15m
+  runners:
+    - { name: runner-vm-10-x, status: online, busy: false }
+    - { name: runner-vm-1-extra-x, status: online, busy: false }
+  wantState: exited
+  wantRunnerCalls: 1
+  wantWarnSubstr: no online or busy runner registration after boot grace
+
+- name: unparseable timestamp keeps slot busy
+  bootGrace: 10m
+  rawTimestamp: "Sun 2026-11-29 12:55:01 MST"
+  runners: []
+  wantState: busy
+  wantRunnerCalls: 0
+  wantWarnSubstr: parse unit age failed
+
+- name: registration lookup failure keeps slot busy
+  bootGrace: 10m
+  unitAge: 15m
+  runnersErr: true
+  wantState: busy
+  wantRunnerCalls: 1
+  wantWarnSubstr: list github runners failed
+
+- name: systemctl show failing keeps slot busy
+  bootGrace: 10m
+  showFail: true
+  runners: []
+  wantState: busy
+  wantRunnerCalls: 0
+  wantWarnSubstr: read unit age failed
+
+- name: n/a timestamp keeps slot busy
+  bootGrace: 10m
+  rawTimestamp: "n/a"
+  runners: []
+  wantState: busy
+  wantRunnerCalls: 0
+
+- name: future timestamp keeps slot busy
+  bootGrace: 10m
+  unitAge: -5m
+  runners: []
+  wantState: busy
+  wantRunnerCalls: 0
+
+- name: bootGrace 0 on old unit keeps slot busy
+  bootGrace: 0s
+  unitAge: 13h
+  runners: []
+  wantState: busy
+  wantRunnerCalls: 0

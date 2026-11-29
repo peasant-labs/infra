@@ -1,0 +1,15 @@
+# Required case names for wedged.yaml.
+requiredNames:
+  - young slot with no registration stays busy
+  - old slot with online registration stays busy
+  - old slot with busy registration stays busy
+  - old slot with stale offline and healthy online registration stays busy
+  - old slot with only offline registrations is reported exited
+  - old activating unit with no registration is reported exited
+  - registration for another slot prefix does not keep slot healthy
+  - unparseable timestamp keeps slot busy
+  - registration lookup failure keeps slot busy
+  - systemctl show failing keeps slot busy
+  - n/a timestamp keeps slot busy
+  - future timestamp keeps slot busy
+  - bootGrace 0 on old unit keeps slot busy

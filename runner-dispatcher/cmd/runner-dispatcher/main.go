@@ -18,6 +18,7 @@ import (
 
 	"github.com/peasant-labs/infra/runner-dispatcher/internal/dispatcher"
 	"github.com/peasant-labs/infra/runner-dispatcher/internal/githubapp"
+	"github.com/peasant-labs/infra/runner-dispatcher/internal/githubrunners"
 	"github.com/peasant-labs/infra/runner-dispatcher/internal/heartbeat"
 	"github.com/peasant-labs/infra/runner-dispatcher/internal/heartbeat/githubvar"
 	"github.com/peasant-labs/infra/runner-dispatcher/internal/scalesetadapter"
@@ -56,6 +57,7 @@ func run() error {
 		vmUnitTemplate      = flag.String("vm-unit-template", "microvm@%s.service", "systemd unit template for -vm-driver=systemd")
 		vmVirtiofsdTemplate = flag.String("vm-virtiofsd-template", "microvm-virtiofsd@%s.service", "virtiofsd unit template reset before each boot; empty disables the reset")
 		vmSlots             = flag.String("vm-slots", "", "comma-separated systemd slots for -vm-driver=systemd; defaults to <name-prefix>-1..max-capacity")
+		vmBootGrace         = flag.Duration("vm-boot-grace", 10*time.Minute, "how long an active systemd VM unit may run without an online/busy runner registration before being reclaimed; 0 disables")
 		heartbeatRepo       = flag.String("heartbeat-repo", "peasant-labs/infra", "owner/name of the repository holding the pool-health variable")
 		heartbeatVar        = flag.String("heartbeat-variable", "RUNNER_POOL_HEALTH", "repository variable for the pool-health record; empty disables publishing")
 	)
@@ -92,9 +94,9 @@ func run() error {
 		return err
 	}
 
-	var heartbeatPublisher heartbeat.Publisher
-	if *heartbeatVar != "" {
-		tokens, err := githubapp.New(githubapp.Config{
+	var tokens *githubapp.TokenSource
+	if *heartbeatVar != "" || (*vmDriver == "systemd" && *vmBootGrace > 0) {
+		tokens, err = githubapp.New(githubapp.Config{
 			ClientID:       *appClientID,
 			InstallationID: *appInstallation,
 			PrivateKeyPEM:  string(key),
@@ -102,6 +104,10 @@ func run() error {
 		if err != nil {
 			return err
 		}
+	}
+
+	var heartbeatPublisher heartbeat.Publisher
+	if *heartbeatVar != "" {
 		pub, err := githubvar.New(githubvar.Config{
 			Repo:     *heartbeatRepo,
 			Variable: *heartbeatVar,
@@ -153,11 +159,28 @@ func run() error {
 				slots = append(slots, fmt.Sprintf("%s-%d", *vmNamePrefix, i))
 			}
 		}
+		var runnerLister systemdvm.RunnerLister
+		if *vmBootGrace > 0 {
+			org, err := githubrunners.OrgFromURL(*githubConfigURL)
+			if err != nil {
+				return err
+			}
+			runners, err := githubrunners.New(githubrunners.Config{
+				Org:    org,
+				Tokens: tokens,
+			})
+			if err != nil {
+				return err
+			}
+			runnerLister = systemdRunnerAdapter{client: runners}
+		}
 		sd, err := systemdvm.New(systemdvm.Config{
 			Slots:             slots,
 			UnitTemplate:      *vmUnitTemplate,
 			VirtiofsdTemplate: *vmVirtiofsdTemplate,
 			JITDir:            *vmJITDir,
+			BootGrace:         *vmBootGrace,
+			Runners:           runnerLister,
 			Logger:            logger,
 		})
 		if err != nil {
@@ -216,4 +239,24 @@ func splitLabels(raw string) []string {
 		}
 	}
 	return out
+}
+
+type systemdRunnerAdapter struct {
+	client *githubrunners.Client
+}
+
+func (a systemdRunnerAdapter) ListRunners(ctx context.Context) ([]systemdvm.Runner, error) {
+	runners, err := a.client.ListRunners(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]systemdvm.Runner, 0, len(runners))
+	for _, r := range runners {
+		out = append(out, systemdvm.Runner{
+			Name:   r.Name,
+			Status: r.Status,
+			Busy:   r.Busy,
+		})
+	}
+	return out, nil
 }

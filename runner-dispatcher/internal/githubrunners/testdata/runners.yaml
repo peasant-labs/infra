@@ -1,0 +1,52 @@
+# Cases for githubrunners.Client.ListRunners.
+- name: single page returns runners
+  pages:
+    - status: 200
+      totalCount: 2
+      runners:
+        - { name: runner-vm-1-aaaa1111, status: online, busy: true }
+        - { name: runner-vm-2-bbbb2222, status: offline, busy: false }
+  wantPages: 1
+  wantRunners:
+    - { name: runner-vm-1-aaaa1111, status: online, busy: true }
+    - { name: runner-vm-2-bbbb2222, status: offline, busy: false }
+
+- name: paginated response fetches all pages
+  pages:
+    - status: 200
+      totalCount: 3
+      runners:
+        - { name: runner-vm-1-aaaa1111, status: online, busy: false }
+        - { name: runner-vm-2-bbbb2222, status: offline, busy: false }
+    - status: 200
+      totalCount: 3
+      runners:
+        - { name: runner-vm-3-cccc3333, status: online, busy: true }
+  wantPages: 2
+  wantRunners:
+    - { name: runner-vm-1-aaaa1111, status: online, busy: false }
+    - { name: runner-vm-2-bbbb2222, status: offline, busy: false }
+    - { name: runner-vm-3-cccc3333, status: online, busy: true }
+
+- name: empty runners list
+  pages:
+    - status: 200
+      totalCount: 0
+      runners: []
+  wantPages: 1
+  wantRunners: []
+
+- name: api error fails closed
+  pages:
+    - status: 502
+      totalCount: 0
+      runners: []
+  wantPages: 1
+  wantErr: true
+
+- name: malformed json on 200 fails closed
+  pages:
+    - status: 200
+      rawBody: "{not-json"
+  wantPages: 1
+  wantErr: true
