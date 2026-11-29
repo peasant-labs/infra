@@ -164,12 +164,8 @@ func (d *Driver) List(ctx context.Context) ([]vm.Instance, error) {
 			activeSlots = append(activeSlots, slot)
 		}
 	}
-	out := make([]vm.Instance, 0, len(activeSlots))
 	if len(activeSlots) == 0 || d.cfg.BootGrace <= 0 {
-		for _, slot := range activeSlots {
-			out = append(out, vm.Instance{ID: slot, State: vm.StateBusy})
-		}
-		return out, nil
+		return busyInstances(activeSlots), nil
 	}
 
 	ages := make(map[string]time.Duration, len(activeSlots))
@@ -182,21 +178,16 @@ func (d *Driver) List(ctx context.Context) ([]vm.Instance, error) {
 		}
 	}
 	if !needLookup {
-		for _, slot := range activeSlots {
-			out = append(out, vm.Instance{ID: slot, State: vm.StateBusy})
-		}
-		return out, nil
+		return busyInstances(activeSlots), nil
 	}
 
 	runners, err := d.cfg.Runners.ListRunners(ctx)
 	if err != nil {
 		d.cfg.Logger.Warn("list github runners failed; skipping wedged-slot check", "err", err)
-		for _, slot := range activeSlots {
-			out = append(out, vm.Instance{ID: slot, State: vm.StateBusy})
-		}
-		return out, nil
+		return busyInstances(activeSlots), nil
 	}
 
+	out := make([]vm.Instance, 0, len(activeSlots))
 	for _, slot := range activeSlots {
 		age := ages[slot]
 		if age > d.cfg.BootGrace && !hasHealthyRegistration(slot, runners) {
@@ -212,6 +203,14 @@ func (d *Driver) List(ctx context.Context) ([]vm.Instance, error) {
 		out = append(out, vm.Instance{ID: slot, State: vm.StateBusy})
 	}
 	return out, nil
+}
+
+func busyInstances(slots []string) []vm.Instance {
+	out := make([]vm.Instance, 0, len(slots))
+	for _, slot := range slots {
+		out = append(out, vm.Instance{ID: slot, State: vm.StateBusy})
+	}
+	return out
 }
 
 // Kill stops one slot's unit and removes its JIT config.
