@@ -262,7 +262,7 @@ in
 
     imageRef = mkOption {
       type = types.str;
-      default = "quay.io/peasant-labs/github-runner@sha256:2ed732ce969039005d32a279fe05ece6b312766c19372d9b0dbc04d863a8d39a";
+      default = "quay.io/peasant-labs/github-runner@sha256:fc97067dfc97109967176d664b601d2f94fb60596ea02b41f07d64ff589f7fa6";
       description = ''
         Digest-pinned reference to the runner container image. The host pulls
         this exact digest and verifies it against {option}`imageSigner` before
