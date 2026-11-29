@@ -143,7 +143,7 @@ func (c *queueChecker) checkGatedGuardRunsCheckTitle(req RequiredContext, doc, g
 		if stepUsesText(step) != "" {
 			continue
 		}
-		words, why := singleCommand(doc, guardJob, step)
+		words, why := singleCommandWithStdin(doc, guardJob, step)
 		if why == "" {
 			if matchWhy := matchGatedCheckTitle(words); matchWhy == "" {
 				sawValidCmd = true

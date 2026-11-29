@@ -502,7 +502,23 @@ func checkMatches(check PreTagCheck, words []templateWord) bool {
 		}
 		return until && report && validPreTagToolFlags(words)
 	case PreTagCheckFreeze:
-		return literal(0, "schema-gen") && literal(1, "freeze") && literal(2, "--check")
+		if !literal(0, "schema-gen") || !literal(1, "freeze") || !literal(2, "--check") {
+			return false
+		}
+		for i := 3; i < len(words); i++ {
+			if words[i].redirect {
+				return false
+			}
+			flag, ok := words[i].literal()
+			if !ok || (flag != "--plan" && flag != "--state") {
+				return false
+			}
+			if i+1 >= len(words) || words[i+1].redirect {
+				return false
+			}
+			i++
+		}
+		return true
 	default:
 		return false
 	}

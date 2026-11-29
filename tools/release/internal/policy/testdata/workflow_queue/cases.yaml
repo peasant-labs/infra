@@ -362,6 +362,9 @@ required_names:
   - reject-single-aggregator-guard-upstream-cycle
   - reject-single-aggregator-guard-upstream-missing
   - reject-single-aggregator-enforce-first-step-uses
+  - reject-pretag-freeze-stdin-redirect
+  - reject-pretag-freeze-bare-stdin-redirect
+  - reject-pretag-freeze-stdout-redirect
 cases:
   - name: accept-release-protected-writes
     input:
@@ -4198,3 +4201,33 @@ cases:
     classification: must-fail
     provenance: *single_agg_p
     mutation: { description: "Put a uses: action step ahead of the guard-enforcement step in the aggregator job." }
+
+  - name: reject-pretag-freeze-stdin-redirect
+    input:
+      overlay: accept-pretag-checks
+      edits: [{file: workflows/release-batch.yml, old: "nix develop -c schema-gen freeze --check", new: "nix develop -c schema-gen freeze --check < input.txt"}]
+    expected: {rule: release-actions-gated, want_contains: ["does not run exactly one command", "\"<\" outside quotes"]}
+    sibling: accept-pretag-checks
+    classification: must-fail
+    provenance: *pretag_provenance
+    mutation: {description: "Attach a plain '<' stdin redirect to a nix-wrapped pre-tag freeze check."}
+
+  - name: reject-pretag-freeze-bare-stdin-redirect
+    input:
+      overlay: accept-pretag-checks
+      edits: [{file: workflows/release-batch.yml, old: "nix develop -c schema-gen freeze --check", new: "schema-gen freeze --check < input.txt"}]
+    expected: {rule: release-actions-gated, want_contains: ["does not run exactly one command", "\"<\" outside quotes"]}
+    sibling: accept-pretag-checks
+    classification: must-fail
+    provenance: *pretag_provenance
+    mutation: {description: "Attach a plain '<' stdin redirect to a bare pre-tag freeze check."}
+
+  - name: reject-pretag-freeze-stdout-redirect
+    input:
+      overlay: accept-pretag-checks
+      edits: [{file: workflows/release-batch.yml, old: "nix develop -c schema-gen freeze --check", new: "nix develop -c schema-gen freeze --check > out.txt"}]
+    expected: {rule: release-actions-gated, want_contains: ["instead of its declared check"]}
+    sibling: accept-pretag-checks
+    classification: must-fail
+    provenance: *pretag_provenance
+    mutation: {description: "Attach a stdout redirect to a pre-tag freeze check."}

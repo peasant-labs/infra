@@ -1203,9 +1203,6 @@ func (s templateStep) matchQueueRead(words []templateWord) string {
 	for i := 0; i < len(words); i++ {
 		w := words[i]
 		if w.redirect {
-			if w.raw != ">" {
-				return "the queue read uses " + quote(w.raw) + "; it takes only -F/-f name=value fields and one stdout redirection"
-			}
 			if i+2 != len(words) {
 				return "the queue read redirects to more than one file"
 			}

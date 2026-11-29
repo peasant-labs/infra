@@ -22,8 +22,7 @@ import (
 //   - double-quoted text, whose only expansion is a plain parameter ($NAME
 //     or ${NAME});
 //   - a backslash before a newline, which joins two lines;
-//   - one plain '>' or '<' redirection, which a template or command rule may
-//     allow for its output or input.
+//   - one plain '>' redirection, which a template may allow for its output.
 //
 // Anything else is refused: a second command, a pipe, a separator, a
 // substitution, a here-document, a glob, a brace or tilde expansion, an
@@ -46,6 +45,16 @@ func singleCommand(doc, job, step *yaml.Node) ([]templateWord, string) {
 		return nil, "it runs under shell " + quote(shell) + " instead of the runner's default bash, so the shell line decides how the block runs and what the step exits with"
 	}
 	return tokenizeCommand(stepRunText(step))
+}
+
+// singleCommandWithStdin is the opt-in variant of singleCommand used only by
+// the gated title guard's check-title step so it may pass the PR title via one
+// plain '<' stdin redirection. Every other rule must call singleCommand.
+func singleCommandWithStdin(doc, job, step *yaml.Node) ([]templateWord, string) {
+	if shell := effectiveShell(step, job, doc); shell != "" && shell != shellBash {
+		return nil, "it runs under shell " + quote(shell) + " instead of the runner's default bash, so the shell line decides how the block runs and what the step exits with"
+	}
+	return tokenizeCommandStdin(stepRunText(step))
 }
 
 // params reports whether the word is exactly the given parts: an optional
@@ -87,7 +96,7 @@ type wordPart struct {
 	text string
 }
 
-// templateWord is one word of the command, or a plain '>' / '<' redirection operator.
+// templateWord is one word of the command, or the '>' redirection operator.
 type templateWord struct {
 	raw      string
 	parts    []wordPart
@@ -114,19 +123,30 @@ const literalChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345
 
 // commandTokenizer holds one pass over a run block.
 type commandTokenizer struct {
-	src   string
-	i     int
-	words []templateWord
-	raw   strings.Builder
-	parts []wordPart
-	open  bool
+	src        string
+	i          int
+	words      []templateWord
+	raw        strings.Builder
+	parts      []wordPart
+	open       bool
+	allowStdin bool
 }
 
 // tokenizeCommand splits a credential step's run block into the words of
 // its one command. It returns why the block is refused, or "" when every
 // character belongs to an accepted form.
 func tokenizeCommand(run string) ([]templateWord, string) {
-	t := &commandTokenizer{src: strings.TrimSpace(run)}
+	return tokenizeCommandWith(run, false)
+}
+
+// tokenizeCommandStdin is the opt-in variant of tokenizeCommand that also
+// accepts one plain '<' input redirection operator.
+func tokenizeCommandStdin(run string) ([]templateWord, string) {
+	return tokenizeCommandWith(run, true)
+}
+
+func tokenizeCommandWith(run string, allowStdin bool) ([]templateWord, string) {
+	t := &commandTokenizer{src: strings.TrimSpace(run), allowStdin: allowStdin}
 	if why := t.run(); why != "" {
 		return nil, why
 	}
@@ -184,7 +204,7 @@ func (t *commandTokenizer) run() string {
 			}
 			t.words = append(t.words, templateWord{raw: ">", redirect: true})
 			t.i++
-		case c == '<':
+		case c == '<' && t.allowStdin:
 			if t.open {
 				return "it redirects a numbered file descriptor"
 			}
