@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,10 +22,9 @@ import (
 // that writes to the network. Every request passes permit first, which maps
 // it to one member of a closed allow-list of release calls on the --repo
 // repository and the --tag tag, and refuses anything else before it is
-// sent. Updating, uploading to and deleting a release are allowed only for a
-// release this writer created in this run, and deleting an asset only for an
-// asset listed on such a release, so the command can never change a release
-// it did not make. The transport rules are the reader's: https only
+// sent. Updating and uploading to a release are allowed only for a
+// release this writer created in this run, so the command can never change a
+// release it did not make. The transport rules are the reader's: https only
 // (plain http only for a loopback test server), no client library, a
 // response size cap, and the token only in the Authorization header.
 
@@ -42,15 +39,13 @@ const (
 	callReadRelease   releaseCall = "read-release"
 	callListAssets    releaseCall = "list-assets"
 	callUpdateRelease releaseCall = "update-release"
-	callDeleteRelease releaseCall = "delete-release"
-	callDeleteAsset   releaseCall = "delete-asset"
 )
 
 // allReleaseCalls is the closed allow-list, in the order a publish makes
 // them.
 var allReleaseCalls = []releaseCall{
 	callListReleases, callReadTagRef, callCreateRelease, callUploadAsset,
-	callReadRelease, callListAssets, callUpdateRelease, callDeleteRelease, callDeleteAsset,
+	callReadRelease, callListAssets, callUpdateRelease,
 }
 
 func (c releaseCall) String() string { return string(c) }
@@ -62,16 +57,14 @@ func (c releaseCall) method() string {
 		return http.MethodPost
 	case callUpdateRelease:
 		return http.MethodPatch
-	case callDeleteRelease, callDeleteAsset:
-		return http.MethodDelete
 	}
 	return http.MethodGet
 }
 
 // ownReleaseOnly reports whether the call may only name a release this run
-// created, or an asset of one.
+// created.
 func (c releaseCall) ownReleaseOnly() bool {
-	return c == callUploadAsset || c == callUpdateRelease || c == callDeleteRelease || c == callDeleteAsset
+	return c == callUploadAsset || c == callUpdateRelease
 }
 
 const (
@@ -89,7 +82,6 @@ const (
 
 var (
 	releaseIDPath = regexp.MustCompile(`^/releases/([1-9][0-9]{0,18})(/assets)?$`)
-	assetIDPath   = regexp.MustCompile(`^/releases/assets/([1-9][0-9]{0,18})$`)
 	// pageQuery is the only query a listing may carry.
 	pageQuery = regexp.MustCompile(`^per_page=[0-9]{1,3}(&page=[1-9][0-9]{0,4})?$`)
 )
@@ -102,20 +94,6 @@ type releaseWriter struct {
 	token        string
 	client       *http.Client
 	created      map[int64]bool
-	// ownAssets maps an asset id listed on a release this run created to
-	// that release.
-	ownAssets map[int64]int64
-	// confirmedDraft holds the releases this run created that its last read
-	// by id found still a draft. Deleting a release or its assets needs it:
-	// a release published since (by this run's late publish or by someone
-	// else) is immutable and is never deleted.
-	confirmedDraft map[int64]bool
-	// allowDelete gates automatic DELETE requests (delete-release and
-	// delete-asset). Because GitHub's REST API cannot enforce draft-only
-	// deletion, real release runs keep allowDelete false and never issue
-	// automatic DELETE requests; only --rehearse on a never-pushed
-	// rehearsal-* tag enables it.
-	allowDelete bool
 	// sleep waits between read-backs; tests replace it.
 	sleep func(time.Duration)
 }
@@ -146,7 +124,7 @@ func newReleaseWriter(apiBase, repo, tag, token string, client *http.Client) (*r
 	if uploads == "" {
 		return nil, usageErr("%s: $%s %q is not %s or a plain-http loopback test server; the command publishes only to github.com, whose uploads host it knows, and never sends the token in clear text elsewhere", intent.CommandPublishRelease, githubAPIEnv, apiBase, defaultGitHubAPI)
 	}
-	return &releaseWriter{api: base, uploads: uploads, repo: repo, tag: tag, token: token, client: noRedirects(client), created: map[int64]bool{}, ownAssets: map[int64]int64{}, confirmedDraft: map[int64]bool{}, sleep: time.Sleep}, nil
+	return &releaseWriter{api: base, uploads: uploads, repo: repo, tag: tag, token: token, client: noRedirects(client), created: map[int64]bool{}, sleep: time.Sleep}, nil
 }
 
 // releaseTagPattern is a tag the command can name in a URL path unescaped.
@@ -186,8 +164,6 @@ func (w *releaseWriter) permit(method, target string) (releaseCall, error) {
 		call = callCreateRelease
 	case rest == "/git/ref/tags/"+w.tag:
 		call = callReadTagRef
-	case assetIDPath.MatchString(rest) && method == http.MethodDelete:
-		call, id = callDeleteAsset, mustID(assetIDPath.FindStringSubmatch(rest)[1])
 	case m == nil:
 		return refuse("the path is not a release endpoint")
 	default:
@@ -199,8 +175,6 @@ func (w *releaseWriter) permit(method, target string) (releaseCall, error) {
 			call = callReadRelease
 		case method == http.MethodPatch:
 			call = callUpdateRelease
-		case method == http.MethodDelete:
-			call = callDeleteRelease
 		}
 	}
 	if call == "" || call.method() != method {
@@ -212,26 +186,8 @@ func (w *releaseWriter) permit(method, target string) (releaseCall, error) {
 	if call != callListReleases && call != callListAssets && call != callUploadAsset && u.RawQuery != "" {
 		return refuse("the call carries no query")
 	}
-	if call == callUpdateRelease && w.allowDelete {
-		return refuse("rehearsal mode never publishes a release")
-	}
-	if call == callDeleteRelease || call == callDeleteAsset {
-		if !w.allowDelete {
-			return refuse("automatic deletion is disabled when GitHub cannot enforce draft-only deletion")
-		}
-	}
-	if call == callDeleteAsset {
-		release, ok := w.ownAssets[id]
-		if !ok {
-			return refuse("asset id " + strconv.FormatInt(id, 10) + " is not on a release this run created")
-		}
-		id = release
-	}
 	if call.ownReleaseOnly() && !w.created[id] {
 		return refuse("release id " + strconv.FormatInt(id, 10) + " was not created by this run, or is no longer its draft")
-	}
-	if (call == callDeleteRelease || call == callDeleteAsset) && !w.confirmedDraft[id] {
-		return refuse("release id " + strconv.FormatInt(id, 10) + " was not read back as a draft before the delete")
 	}
 	return call, nil
 }
@@ -418,9 +374,6 @@ func (w *releaseWriter) ListAssets(id int64) ([]intent.ReleaseAssetFact, error) 
 		}
 		for _, a := range page {
 			out = append(out, intent.ReleaseAssetFact{Name: a.Name, Size: a.Size, Digest: a.Digest, State: a.State})
-			if w.created[id] {
-				w.ownAssets[a.ID] = id
-			}
 		}
 		return nil
 	})
@@ -534,235 +487,7 @@ func (w *releaseWriter) Publish(id int64, prerelease, latest bool) error {
 	return err
 }
 
-// forget drops a release and any recorded assets from this run's own drafts.
+// forget drops a release from this run's own drafts.
 func (w *releaseWriter) forget(id int64) {
 	delete(w.created, id)
-	delete(w.confirmedDraft, id)
-	for asset, release := range w.ownAssets {
-		if release == id {
-			delete(w.ownAssets, asset)
-		}
-	}
-}
-
-// publishedError refuses to delete a release that is no longer a draft.
-type publishedError struct {
-	repo string
-	id   int64
-}
-
-func (e *publishedError) Error() string {
-	return fmt.Sprintf("release id %d is no longer a draft: it was published (by this run's publish landing late, or by someone else); it is immutable; do not delete it. Rerun the job: a rerun checks a published release exactly without changing it; if it is not this build's release, fix forward with a new tag", e.id)
-}
-
-// unconfirmedStatusError wraps a readback failure that left a release's
-// draft/published/deleted status unconfirmed. Callers must preserve it and
-// must not print deletion advice.
-type unconfirmedStatusError struct {
-	err error
-}
-
-func (e *unconfirmedStatusError) Error() string { return e.err.Error() }
-func (e *unconfirmedStatusError) Unwrap() error { return e.err }
-
-// confirmDraft reads this run's release by id right before a delete: gone
-// is true for a 404. A release that is no longer a draft is dropped from
-// this run's drafts and refused with publishedError. A readback failure
-// returns unconfirmedStatusError.
-func (w *releaseWriter) confirmDraft(id int64) (bool, error) {
-	delete(w.confirmedDraft, id)
-	target := w.repoURL("/releases/" + strconv.FormatInt(id, 10))
-	call, resp, err := w.send(http.MethodGet, target, nil, 0, "")
-	switch {
-	case err != nil:
-		return false, &unconfirmedStatusError{err: err}
-	case resp.status == http.StatusNotFound:
-		w.forget(id)
-		return true, nil
-	case resp.status != http.StatusOK:
-		return false, &unconfirmedStatusError{err: w.statusError(call, http.MethodGet, target, resp)}
-	}
-	var r apiRelease
-	if err := json.Unmarshal(resp.body, &r); err != nil || r.ID != id {
-		return false, &unconfirmedStatusError{err: fmt.Errorf("GitHub API GET releases/%d: cannot read the release back before deleting it", id)}
-	}
-	if !r.Draft {
-		w.forget(id)
-		return false, &publishedError{repo: w.repo, id: id}
-	}
-	w.confirmedDraft[id] = true
-	return false, nil
-}
-
-// deleteConfirmSchedule is how long DeleteOwn waits before each read-back
-// after a delete that answered with a server error or no answer.
-var deleteConfirmSchedule = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
-
-// DeleteOwn deletes a rehearsal draft this run created, by id. GitHub's delete
-// of a release with hundreds of assets times out at its gateway (502 after
-// about ten seconds; seen on the second and third real rehearsals, 2026-11-19,
-// once removed in the background and once not), so a delete answered with a
-// server error or no answer first deletes the release's assets one by one,
-// then the empty release, and then reads it back until it is gone.
-//
-// Real release runs keep allowDelete false because GitHub has no conditional
-// draft-only delete; permit refuses DeleteOwn unless allowDelete is enabled.
-// Every delete and asset delete is preceded by confirmDraft, and any readback
-// failure is preserved as unconfirmedStatusError rather than swallowed.
-func (w *releaseWriter) DeleteOwn(id int64) error {
-	if gone, err := w.confirmDraft(id); err != nil || gone {
-		return err
-	}
-	err := w.deleteRelease(id)
-	if err == nil || !retryable(err) {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "%s: the delete of release id %d failed (%v); deleting its assets first\n", intent.CommandPublishRelease, id, err)
-	if gone, confirmErr := w.confirmDraft(id); confirmErr != nil || gone {
-		return confirmErr
-	}
-	if assetErr := w.deleteOwnAssets(id); assetErr != nil {
-		var published *publishedError
-		if errors.As(assetErr, &published) {
-			return assetErr
-		}
-		var unconfirmed *unconfirmedStatusError
-		if errors.As(assetErr, &unconfirmed) {
-			return assetErr
-		}
-		gone, readErr := w.releaseGone(id)
-		if errors.As(readErr, &published) {
-			return readErr
-		}
-		if readErr != nil {
-			return &unconfirmedStatusError{err: fmt.Errorf("%w; deleting its assets one by one also failed: %w; reading release id %d back also failed: %w", err, assetErr, id, readErr)}
-		}
-		if gone {
-			return nil
-		}
-		return fmt.Errorf("%w; deleting its assets one by one also failed: %w", err, assetErr)
-	}
-	if gone, confirmErr := w.confirmDraft(id); confirmErr != nil || gone {
-		return confirmErr
-	}
-	err = w.deleteRelease(id)
-	if err == nil || !retryable(err) {
-		return err
-	}
-	var lastReadErr error
-	confirmedStillDraft := false
-	for _, d := range deleteConfirmSchedule {
-		w.sleep(d)
-		gone, readErr := w.releaseGone(id)
-		var published *publishedError
-		if errors.As(readErr, &published) {
-			return readErr
-		}
-		if readErr != nil {
-			lastReadErr = readErr
-			confirmedStillDraft = false
-			continue
-		}
-		if gone {
-			fmt.Fprintf(os.Stderr, "%s: the delete of release id %d answered with an error (%v), but the release is gone\n", intent.CommandPublishRelease, id, err)
-			w.forget(id)
-			return nil
-		}
-		lastReadErr = nil
-		confirmedStillDraft = true
-	}
-	if lastReadErr != nil {
-		return &unconfirmedStatusError{err: fmt.Errorf("%w; reading release id %d back also failed: %w", err, id, lastReadErr)}
-	}
-	if !confirmedStillDraft {
-		return &unconfirmedStatusError{err: err}
-	}
-	return err
-}
-
-// deleteError is a delete answered with a status or not answered at all.
-type deleteError struct {
-	status int
-	err    error
-}
-
-func (e *deleteError) Error() string { return e.err.Error() }
-func (e *deleteError) Unwrap() error { return e.err }
-
-// retryable reports whether a failed delete may have left the release
-// removable: a server error or no answer, never a refusal or a client error.
-func retryable(err error) bool {
-	var d *deleteError
-	return errors.As(err, &d) && (d.status == 0 || d.status >= http.StatusInternalServerError)
-}
-
-func (w *releaseWriter) deleteRelease(id int64) error {
-	target := w.repoURL("/releases/" + strconv.FormatInt(id, 10))
-	if _, err := w.permit(http.MethodDelete, target); err != nil {
-		return err
-	}
-	call, resp, err := w.send(http.MethodDelete, target, nil, 0, "")
-	switch {
-	case err != nil:
-		return &deleteError{err: err}
-	case resp.status == http.StatusNoContent:
-		w.forget(id)
-		return nil
-	}
-	return &deleteError{status: resp.status, err: w.statusError(call, http.MethodDelete, target, resp)}
-}
-
-// deleteOwnAssets lists this run's release's assets and deletes each by id.
-func (w *releaseWriter) deleteOwnAssets(id int64) error {
-	if _, err := w.ListAssets(id); err != nil {
-		return err
-	}
-	ids := make([]int64, 0, len(w.ownAssets))
-	for a, release := range w.ownAssets {
-		if release == id {
-			ids = append(ids, a)
-		}
-	}
-	slices.Sort(ids)
-	for _, a := range ids {
-		if gone, err := w.confirmDraft(id); err != nil {
-			return err
-		} else if gone {
-			return nil
-		}
-		target := w.repoURL("/releases/assets/" + strconv.FormatInt(a, 10))
-		call, resp, err := w.send(http.MethodDelete, target, nil, 0, "")
-		if err != nil {
-			return err
-		}
-		if resp.status != http.StatusNoContent && resp.status != http.StatusNotFound {
-			return w.statusError(call, http.MethodDelete, target, resp)
-		}
-		delete(w.ownAssets, a)
-	}
-	return nil
-}
-
-// releaseGone reads a release by id: 404 means it no longer exists.
-func (w *releaseWriter) releaseGone(id int64) (bool, error) {
-	target := w.repoURL("/releases/" + strconv.FormatInt(id, 10))
-	call, resp, err := w.send(http.MethodGet, target, nil, 0, "")
-	switch {
-	case err != nil:
-		return false, err
-	case resp.status == http.StatusNotFound:
-		w.forget(id)
-		return true, nil
-	case resp.status == http.StatusOK:
-		var r apiRelease
-		if err := json.Unmarshal(resp.body, &r); err != nil || r.ID != id {
-			return false, fmt.Errorf("GitHub API GET releases/%d: cannot read the release back after deleting it", id)
-		}
-		if !r.Draft {
-			w.forget(id)
-			return false, &publishedError{repo: w.repo, id: id}
-		}
-		return false, nil
-	}
-	return false, w.statusError(call, http.MethodGet, target, resp)
 }

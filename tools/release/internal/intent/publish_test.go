@@ -21,12 +21,9 @@ type publishOp string
 const (
 	publishOpLocal     publishOp = "local"
 	publishOpSelect    publishOp = "select"
-	publishOpRehearsal publishOp = "rehearsal"
-	// publishOpRehearsalTag is the name-only check run before any request.
-	publishOpRehearsalTag publishOp = "rehearsal-tag"
-	publishOpTag          publishOp = "tag"
-	publishOpDraft        publishOp = "draft"
-	publishOpPublished    publishOp = "published"
+	publishOpTag       publishOp = "tag"
+	publishOpDraft     publishOp = "draft"
+	publishOpPublished publishOp = "published"
 )
 
 const publishRepo = "peasant-labs/schema"
@@ -63,10 +60,6 @@ func runPublishOp(t *testing.T, in publishInput) (int64, error) {
 			return r.ID, err
 		}
 		return 0, err
-	case publishOpRehearsalTag:
-		return 0, intent.CheckRehearsalTag(in.Tag)
-	case publishOpRehearsal:
-		return 0, intent.CheckRehearsal(in.Tag, in.TagExists)
 	case publishOpTag:
 		return 0, intent.CheckTagExists(publishRepo, in.Tag, in.TagExists)
 	case publishOpDraft:

@@ -46,7 +46,6 @@ var releaseOutputCompare = regexp.MustCompile(`^(needs|steps)\.(` + stepIDPatter
 // matchReleasePublish checks the words after the binary of a
 // publish-release call: every flag once, each value in its one form, and
 // PRERELEASE and LATEST bound to one needed release-kind job's outputs.
-// --rehearse is refused: a rehearsal runs only from a maintainer's machine.
 func (s templateStep) matchReleasePublish(words []templateWord) string {
 	if literalAt(words, 0) != intent.CommandPublishRelease.String() {
 		return "the command is not " + intent.ProgramName + " " + intent.CommandPublishRelease.String()
@@ -62,10 +61,7 @@ func (s templateStep) matchReleasePublish(words []templateWord) string {
 		if _, dup := seen[flag]; dup {
 			return "the call passes " + flag.String() + " twice"
 		}
-		switch flag {
-		case intent.FlagRehearse:
-			return "the call passes " + flag.String() + ": a rehearsal runs only from a maintainer's machine for a never-pushed rehearsal tag, never in a workflow"
-		case intent.FlagRequireImmutable:
+		if flag == intent.FlagRequireImmutable {
 			seen[flag] = w
 			continue
 		}

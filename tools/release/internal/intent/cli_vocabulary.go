@@ -151,9 +151,6 @@ const (
 	FlagLatest Flag = "--latest"
 	// FlagRequireImmutable requires GitHub to report the release immutable.
 	FlagRequireImmutable Flag = "--require-immutable"
-	// FlagRehearse creates, fills and verifies a draft for a never-pushed
-	// rehearsal tag, then deletes it. It never publishes.
-	FlagRehearse Flag = "--rehearse"
 )
 
 // AllFlags is the canonical closed set of flags across every subcommand.
@@ -166,7 +163,7 @@ var AllFlags = []Flag{
 	FlagQueue, FlagReleasePR,
 	FlagTag, FlagReport, FlagUntil, FlagState, FlagOut, FlagFreezePlan, FlagPrintRangeBase,
 	FlagRepo, FlagWait,
-	FlagAssets, FlagNotes, FlagPrerelease, FlagLatest, FlagRequireImmutable, FlagRehearse,
+	FlagAssets, FlagNotes, FlagPrerelease, FlagLatest, FlagRequireImmutable,
 }
 
 func (f Flag) String() string { return string(f) }
@@ -218,7 +215,7 @@ func (c Command) Flags() []FlagUse {
 	case CommandInheritVerdict:
 		return []FlagUse{{FlagBase, true}, {FlagHead, true}, {FlagRepo, true}, {FlagWait, false}}
 	case CommandPublishRelease:
-		return []FlagUse{{FlagTag, true}, {FlagRepo, true}, {FlagAssets, true}, {FlagNotes, true}, {FlagPrerelease, true}, {FlagLatest, true}, {FlagRequireImmutable, false}, {FlagRehearse, false}}
+		return []FlagUse{{FlagTag, true}, {FlagRepo, true}, {FlagAssets, true}, {FlagNotes, true}, {FlagPrerelease, true}, {FlagLatest, true}, {FlagRequireImmutable, false}}
 	default:
 		return nil
 	}

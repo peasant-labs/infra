@@ -258,15 +258,12 @@ SHA and build `./tools/release/cmd/release-intent`; they never import it.
   `cancel-in-progress: false` (one publish run per tag). Its
   `PRERELEASE` and `LATEST` read one needed release-kind job's declared
   outputs, directly or by matching that job's own output comparison; the
-  checker does not validate the producer's computation. `--rehearse` is
-  refused in a workflow. The `gh release create` with assets, `gh release
+  checker does not validate the producer's computation. The `gh release create` with assets, `gh release
   list` and `gh release view --json/--jq` forms are retired; notes-only
   `gh release create/edit/view` flows are unchanged. The command verifies
   the exact manifest by name, size and digest, by release id; an existing
   complete release makes a rerun a no-op, and anything published wrong is
-  fixed forward. `--rehearse` (draft-only, never-pushed `rehearsal-*` tags,
-  maintainer machine) is deleted once schema and peasant have each published
-  one release through the command. The
+  fixed forward; a leftover draft is deleted by id by a maintainer. The
   `--print-required` mode prints the contexts but retains the policy verdict.
 - **A release tag is checked before it leaves the release job.** The release
   workflow triggers only on push, schedule and workflow_dispatch, and the
