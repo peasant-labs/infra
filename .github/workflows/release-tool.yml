@@ -75,3 +75,7 @@ jobs:
       - name: Test runner digest bundle handoff without GitHub writes
         working-directory: .
         run: RELEASE_INTENT="${RUNNER_TEMP}/release-intent" bash scripts/test-prepare-runner-image-digest-pr.sh
+
+      - name: Test Homebrew tap lag check
+        working-directory: .
+        run: bash scripts/test-check-homebrew-tap-lag.sh
