@@ -58,7 +58,7 @@ func (c *queueChecker) checkGatedTitleGuard(req RequiredContext) {
 		upstream := c.checkGatedGuardUpstream(req, doc, guardJob)
 		checkedJobs := append([]string{req.GuardJob}, upstream...)
 		c.checkGuardEventNameMisuse(req.Workflow, req.GuardJob, doc, checkedJobs)
-		c.checkGatedGuardRunsCheckTitle(req, guardJob)
+		c.checkGatedGuardRunsCheckTitle(req, doc, guardJob)
 	}
 
 	gateJob := jobNode(doc, req.Job)
@@ -130,34 +130,102 @@ func (c *queueChecker) checkGatedGuardUpstream(req RequiredContext, doc, guardJo
 }
 
 // checkGatedGuardRunsCheckTitle requires the gated guard job to invoke
-// release-intent check-title in at least one step that runs on every
-// pull_request and merge_group event (either no step-level if or exactly
-// github.event_name == 'pull_request' || github.event_name == 'merge_group').
-func (c *queueChecker) checkGatedGuardRunsCheckTitle(req RequiredContext, guardJob *yaml.Node) {
-	found := false
+// release-intent check-title in at least one step read through singleCommand
+// (default bash, no control operators, pipes, substitutions, or second
+// command) that runs on every pull_request and merge_group event (either no
+// step-level if key or exactly github.event_name == 'pull_request' ||
+// github.event_name == 'merge_group').
+func (c *queueChecker) checkGatedGuardRunsCheckTitle(req RequiredContext, doc, guardJob *yaml.Node) {
+	var badCmdWhy string
+	sawValidCmd := false
 	covered := false
 	for _, step := range stepsOf(guardJob) {
-		if !stepInvokesCheckTitle(step) {
+		if stepUsesText(step) != "" {
 			continue
 		}
-		found = true
-		if isCheckTitleStepIfAllowed(stepIfText(step)) {
-			covered = true
-			break
+		words, why := singleCommand(doc, guardJob, step)
+		if why == "" {
+			if matchWhy := matchGatedCheckTitle(words); matchWhy == "" {
+				sawValidCmd = true
+				if isCheckTitleStepIfAllowed(step) {
+					covered = true
+					break
+				}
+				continue
+			} else if stepMentionsCheckTitle(step) && badCmdWhy == "" {
+				badCmdWhy = matchWhy
+			}
+			continue
+		}
+		if stepMentionsCheckTitle(step) && badCmdWhy == "" {
+			badCmdWhy = why
 		}
 	}
-	if !found {
-		c.emit(QueueRuleTitleGuard, req.Workflow, req.GuardJob,
-			"the guard job never calls "+intent.ProgramName+" "+intent.CommandCheckTitle.String()+" during merge-queue policy validation. Run "+intent.ProgramName+" "+intent.CommandCheckTitle.String()+" in jobs."+req.GuardJob+" so the gated guard actually validates pull request titles")
+	if covered {
 		return
 	}
-	if !covered {
+	if sawValidCmd {
 		c.emit(QueueRuleTitleGuard, req.Workflow, req.GuardJob,
 			"the guard job's "+intent.CommandCheckTitle.String()+" step has a step-level if that can skip pull_request or merge_group during merge-queue policy validation. Remove the step-level if or gate it only on github.event_name == 'pull_request' || github.event_name == 'merge_group'")
+		return
 	}
+	if badCmdWhy != "" {
+		c.emit(QueueRuleTitleGuard, req.Workflow, req.GuardJob,
+			"the guard job's "+intent.CommandCheckTitle.String()+" step does not run one "+intent.CommandCheckTitle.String()+" command during merge-queue policy validation: "+badCmdWhy+". Run "+intent.ProgramName+" "+intent.CommandCheckTitle.String()+" as one command under the default bash shell with arguments passed through env, so its exit status cannot be masked")
+		return
+	}
+	c.emit(QueueRuleTitleGuard, req.Workflow, req.GuardJob,
+		"the guard job never calls "+intent.ProgramName+" "+intent.CommandCheckTitle.String()+" during merge-queue policy validation. Run "+intent.ProgramName+" "+intent.CommandCheckTitle.String()+" in jobs."+req.GuardJob+" so the gated guard actually validates pull request titles")
 }
 
-func stepInvokesCheckTitle(step *yaml.Node) bool {
+// matchGatedCheckTitle checks that words is a single `release-intent
+// check-title` invocation (either by PATH or "${RUNNER_TEMP}/release-intent"),
+// with valid check-title flags and at most one plain '<' stdin redirection.
+// Returns "" when accepted, or why it was refused.
+func matchGatedCheckTitle(words []templateWord) string {
+	if len(words) < 2 {
+		return "it does not invoke " + intent.ProgramName + " " + intent.CommandCheckTitle.String()
+	}
+	progOK := false
+	if lit, ok := words[0].literal(); ok && lit == intent.ProgramName {
+		progOK = true
+	} else if words[0].params("", runnerEnvTemp, "/"+intent.ProgramName) {
+		progOK = true
+	}
+	if !progOK {
+		return "it runs " + quote(words[0].raw) + " instead of " + intent.ProgramName
+	}
+	if lit, ok := words[1].literal(); !ok || lit != intent.CommandCheckTitle.String() {
+		return "it runs " + quote(words[1].raw) + " instead of " + intent.CommandCheckTitle.String()
+	}
+	cmdWords := make([]templateWord, 0, len(words))
+	cmdWords = append(cmdWords, templateWord{raw: intent.ProgramName, parts: []wordPart{{partLiteral, intent.ProgramName}}}, words[1])
+	seenStdin := false
+	for i := 2; i < len(words); i++ {
+		w := words[i]
+		if w.redirect {
+			if w.raw != "<" {
+				return "it redirects output with " + quote(w.raw) + "; only one plain '<' stdin redirection is allowed"
+			}
+			if seenStdin {
+				return "it redirects stdin more than once"
+			}
+			if i+1 >= len(words) || words[i+1].redirect {
+				return "it uses '<' with no input file"
+			}
+			seenStdin = true
+			i++
+			continue
+		}
+		cmdWords = append(cmdWords, w)
+	}
+	if !validPreTagToolFlags(cmdWords) {
+		return "its " + intent.CommandCheckTitle.String() + " flags do not match the CLI contract"
+	}
+	return ""
+}
+
+func stepMentionsCheckTitle(step *yaml.Node) bool {
 	for _, call := range toolCalls(stepRunText(step)) {
 		if len(call) > 1 && call[1].bare == intent.CommandCheckTitle.String() {
 			return true
@@ -167,13 +235,19 @@ func stepInvokesCheckTitle(step *yaml.Node) bool {
 }
 
 // isCheckTitleStepIfAllowed reports whether a check-title step's if runs on
-// every pull_request and merge_group event: either absent, or the exact
-// disjunction of github.event_name == 'pull_request' and
-// github.event_name == 'merge_group' in either order.
-func isCheckTitleStepIfAllowed(cond string) bool {
-	expr := trimOuterParens(stripIfExpression(cond))
-	if expr == "" {
+// every pull_request and merge_group event: either the if key is absent, or
+// its expression is the exact disjunction of github.event_name ==
+// 'pull_request' and github.event_name == 'merge_group' in either order.
+// An explicit empty if (if: "" or if: ${{ }}) is falsy in GitHub Actions and
+// skips the step, so it is refused.
+func isCheckTitleStepIfAllowed(step *yaml.Node) bool {
+	ifNode := mappingValue(step, "if")
+	if ifNode == nil {
 		return true
+	}
+	expr := trimOuterParens(stripIfExpression(ifNode.Value))
+	if expr == "" {
+		return false
 	}
 	parts := strings.Split(expr, "||")
 	if len(parts) != 2 {

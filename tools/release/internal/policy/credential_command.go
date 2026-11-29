@@ -22,7 +22,8 @@ import (
 //   - double-quoted text, whose only expansion is a plain parameter ($NAME
 //     or ${NAME});
 //   - a backslash before a newline, which joins two lines;
-//   - one plain '>' redirection, which a template may allow for its output.
+//   - one plain '>' or '<' redirection, which a template or command rule may
+//     allow for its output or input.
 //
 // Anything else is refused: a second command, a pipe, a separator, a
 // substitution, a here-document, a glob, a brace or tilde expansion, an
@@ -86,7 +87,7 @@ type wordPart struct {
 	text string
 }
 
-// templateWord is one word of the command, or the '>' redirection operator.
+// templateWord is one word of the command, or a plain '>' / '<' redirection operator.
 type templateWord struct {
 	raw      string
 	parts    []wordPart
@@ -182,6 +183,15 @@ func (t *commandTokenizer) run() string {
 				return "it uses a redirection other than one plain '>'"
 			}
 			t.words = append(t.words, templateWord{raw: ">", redirect: true})
+			t.i++
+		case c == '<':
+			if t.open {
+				return "it redirects a numbered file descriptor"
+			}
+			if t.i+1 < len(src) && strings.IndexByte("(<&>", src[t.i+1]) >= 0 {
+				return "it holds " + quote(string(c)) + " outside quotes, which is shell syntax no template uses (a separator, a pipe, a substitution, a glob, a brace, a comment)"
+			}
+			t.words = append(t.words, templateWord{raw: "<", redirect: true})
 			t.i++
 		case strings.IndexByte(literalChars, c) >= 0:
 			t.add(src[t.i:t.i+1], wordPart{partLiteral, src[t.i : t.i+1]})
