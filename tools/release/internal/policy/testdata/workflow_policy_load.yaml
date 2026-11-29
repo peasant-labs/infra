@@ -37,7 +37,19 @@ required_names:
   - inherit-verdict-policy
   - inherit-verdict-not-aggregator
   - inherit-verdict-without-full-suite
+  - guard-job-policy
+  - guard-job-without-aggregator
+  - guard-job-equals-aggregator
+  - guard-job-invalid-id
+  - aggregator-and-guard-both-true
+  - guard-job-with-guard-true
 cases:
+  - {name: guard-job-policy, input: {policy: "queue:\n  required: [{context: merge-gate, workflow: ci.yml, job: merge-gate, aggregator: true, guard_job: title-guard}]\n"}, expected: {}, classification: must-pass, provenance: &guard_job_p {source: requirement, ref: "single-aggregator required merge-gate with gated guard_job"}, mutation: &guard_job_m {description: "Change one guard_job declaration on the required aggregator entry."}}
+  - {name: guard-job-without-aggregator, input: {policy: "queue:\n  required: [{context: merge-gate, workflow: ci.yml, job: merge-gate, guard_job: title-guard}]\n"}, expected: {want_contains: ["without aggregator: true"]}, sibling: guard-job-policy, classification: must-fail, provenance: *guard_job_p, mutation: *guard_job_m}
+  - {name: guard-job-equals-aggregator, input: {policy: "queue:\n  required: [{context: merge-gate, workflow: ci.yml, job: merge-gate, aggregator: true, guard_job: merge-gate}]\n"}, expected: {want_contains: ["names itself"]}, sibling: guard-job-policy, classification: must-fail, provenance: *guard_job_p, mutation: *guard_job_m}
+  - {name: guard-job-invalid-id, input: {policy: "queue:\n  required: [{context: merge-gate, workflow: ci.yml, job: merge-gate, aggregator: true, guard_job: \"title guard\"}]\n"}, expected: {want_contains: ["invalid guard_job"]}, sibling: guard-job-policy, classification: must-fail, provenance: *guard_job_p, mutation: *guard_job_m}
+  - {name: aggregator-and-guard-both-true, input: {policy: "queue:\n  required: [{context: merge-gate, workflow: ci.yml, job: merge-gate, aggregator: true, guard: true}]\n"}, expected: {want_contains: ["both aggregator and guard"]}, sibling: guard-job-policy, classification: must-fail, provenance: *guard_job_p, mutation: *guard_job_m}
+  - {name: guard-job-with-guard-true, input: {policy: "queue:\n  required: [{context: merge-gate, workflow: ci.yml, job: merge-gate, aggregator: true, guard: true, guard_job: title-guard}]\n"}, expected: {want_contains: ["both aggregator and guard"]}, sibling: guard-job-policy, classification: must-fail, provenance: *guard_job_p, mutation: *guard_job_m}
   - {name: inherit-verdict-policy, input: {policy: "queue:\n  required: [{context: merge-gate, workflow: ci.yml, job: merge-gate, aggregator: true}]\n  inherit_verdict: {context: merge-gate, full_suite_job: check}\n"}, expected: {}, classification: must-pass, provenance: &inherit_p {source: requirement, ref: "release-only candidates inherit the base commit's queue verdict"}, mutation: &inherit_m {description: "Change one inherit_verdict field."}}
   - {name: inherit-verdict-not-aggregator, input: {policy: "queue:\n  required: [{context: merge-gate, workflow: ci.yml, job: merge-gate}]\n  inherit_verdict: {context: merge-gate, full_suite_job: check}\n"}, expected: {want_contains: ["no required entry marked aggregator"]}, sibling: inherit-verdict-policy, classification: must-fail, provenance: *inherit_p, mutation: *inherit_m}
   - {name: inherit-verdict-without-full-suite, input: {policy: "queue:\n  required: [{context: merge-gate, workflow: ci.yml, job: merge-gate, aggregator: true}]\n  inherit_verdict: {context: merge-gate}\n"}, expected: {want_contains: ["empty full_suite_job"]}, sibling: inherit-verdict-policy, classification: must-fail, provenance: *inherit_p, mutation: *inherit_m}

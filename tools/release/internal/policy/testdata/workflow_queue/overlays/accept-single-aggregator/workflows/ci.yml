@@ -1,0 +1,82 @@
+name: CI
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+  merge_group:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  determine-runner:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - run: echo runner
+  title-guard:
+    needs: determine-runner
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: peasant-labs/infra
+          ref: 71e687cef7eede9a63659be98ce9adac3c563398
+          path: infra-tool
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: infra-tool/tools/release/go.mod
+      - name: Build release-intent
+        working-directory: infra-tool
+        run: |
+          go build -o "$RUNNER_TEMP/release-intent" ./tools/release/cmd/release-intent
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - id: kind
+        run: release-intent classify --author ${{ github.event.pull_request.user.login }} --head-branch ${{ github.event.pull_request.head.ref }} --rev ${{ github.sha }}
+      - id: group
+        if: github.event_name == 'merge_group'
+        run: release-intent group-pr --ref ${{ github.ref }}
+      - name: Check title
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}"
+  lib:
+    needs: determine-runner
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: make lib
+  merge-gate:
+    if: always()
+    needs: [title-guard, lib]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require title-guard
+        env:
+          TITLE_GUARD_RESULT: ${{ needs.title-guard.result }}
+        run: test "${TITLE_GUARD_RESULT}" = "success"
+      - name: Require lib
+        env:
+          EVENT: ${{ github.event_name }}
+          LIB_RESULT: ${{ needs.lib.result }}
+        run: test "${LIB_RESULT}" = "success"

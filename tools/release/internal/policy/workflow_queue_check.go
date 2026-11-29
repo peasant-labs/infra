@@ -276,6 +276,11 @@ func (c *queueChecker) checkConcurrency() {
 		if job := jobNode(doc, req.Job); job != nil {
 			c.checkConcurrencyNode(req.Workflow, req.Job, mappingValue(job, "concurrency"))
 		}
+		if req.GuardJob != "" {
+			if guard := jobNode(doc, req.GuardJob); guard != nil {
+				c.checkConcurrencyNode(req.Workflow, req.GuardJob, mappingValue(guard, "concurrency"))
+			}
+		}
 	}
 }
 

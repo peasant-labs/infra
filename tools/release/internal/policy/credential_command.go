@@ -47,6 +47,16 @@ func singleCommand(doc, job, step *yaml.Node) ([]templateWord, string) {
 	return tokenizeCommand(stepRunText(step))
 }
 
+// singleCommandWithStdin is the opt-in variant of singleCommand used only by
+// the gated title guard's check-title step so it may pass the PR title via one
+// plain '<' stdin redirection. Every other rule must call singleCommand.
+func singleCommandWithStdin(doc, job, step *yaml.Node) ([]templateWord, string) {
+	if shell := effectiveShell(step, job, doc); shell != "" && shell != shellBash {
+		return nil, "it runs under shell " + quote(shell) + " instead of the runner's default bash, so the shell line decides how the block runs and what the step exits with"
+	}
+	return tokenizeCommandStdin(stepRunText(step))
+}
+
 // params reports whether the word is exactly the given parts: an optional
 // literal prefix, one parameter, and an optional literal suffix.
 func (w templateWord) params(prefix, name, suffix string) bool {
@@ -113,19 +123,30 @@ const literalChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345
 
 // commandTokenizer holds one pass over a run block.
 type commandTokenizer struct {
-	src   string
-	i     int
-	words []templateWord
-	raw   strings.Builder
-	parts []wordPart
-	open  bool
+	src        string
+	i          int
+	words      []templateWord
+	raw        strings.Builder
+	parts      []wordPart
+	open       bool
+	allowStdin bool
 }
 
 // tokenizeCommand splits a credential step's run block into the words of
 // its one command. It returns why the block is refused, or "" when every
 // character belongs to an accepted form.
 func tokenizeCommand(run string) ([]templateWord, string) {
-	t := &commandTokenizer{src: strings.TrimSpace(run)}
+	return tokenizeCommandWith(run, false)
+}
+
+// tokenizeCommandStdin is the opt-in variant of tokenizeCommand that also
+// accepts one plain '<' input redirection operator.
+func tokenizeCommandStdin(run string) ([]templateWord, string) {
+	return tokenizeCommandWith(run, true)
+}
+
+func tokenizeCommandWith(run string, allowStdin bool) ([]templateWord, string) {
+	t := &commandTokenizer{src: strings.TrimSpace(run), allowStdin: allowStdin}
 	if why := t.run(); why != "" {
 		return nil, why
 	}
@@ -182,6 +203,15 @@ func (t *commandTokenizer) run() string {
 				return "it uses a redirection other than one plain '>'"
 			}
 			t.words = append(t.words, templateWord{raw: ">", redirect: true})
+			t.i++
+		case c == '<' && t.allowStdin:
+			if t.open {
+				return "it redirects a numbered file descriptor"
+			}
+			if t.i+1 < len(src) && strings.IndexByte("(<&>", src[t.i+1]) >= 0 {
+				return "it holds " + quote(string(c)) + " outside quotes, which is shell syntax no template uses (a separator, a pipe, a substitution, a glob, a brace, a comment)"
+			}
+			t.words = append(t.words, templateWord{raw: "<", redirect: true})
 			t.i++
 		case strings.IndexByte(literalChars, c) >= 0:
 			t.add(src[t.i:t.i+1], wordPart{partLiteral, src[t.i : t.i+1]})

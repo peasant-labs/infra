@@ -319,16 +319,29 @@ func (c *queueChecker) checkClassify() {
 		}
 	})
 	for _, req := range c.policy.Queue.Required {
-		if !req.Guard {
-			continue
+		if req.Guard {
+			doc := c.needFile(QueueRuleClassify, req.Workflow)
+			if doc == nil {
+				continue
+			}
+			if !invokesClassify(doc) {
+				c.emit(QueueRuleClassify, req.Workflow, req.Job,
+					"the guard workflow never calls "+intent.ProgramName+" "+intent.CommandClassify.String()+" during merge-queue policy validation. Call "+intent.CommandClassify.String()+" to tell the release PR apart instead of comparing its head branch, so the "+intent.ErrProtectedPath.String()+" exception follows the one classifier")
+			}
 		}
-		doc := c.needFile(QueueRuleClassify, req.Workflow)
-		if doc == nil {
-			continue
-		}
-		if !invokesClassify(doc) {
-			c.emit(QueueRuleClassify, req.Workflow, req.Job,
-				"the guard workflow never calls "+intent.ProgramName+" "+intent.CommandClassify.String()+" during merge-queue policy validation. Call "+intent.CommandClassify.String()+" to tell the release PR apart instead of comparing its head branch, so the "+intent.ErrProtectedPath.String()+" exception follows the one classifier")
+		if req.GuardJob != "" {
+			doc := c.needFile(QueueRuleClassify, req.Workflow)
+			if doc == nil {
+				continue
+			}
+			guardJob := jobNode(doc, req.GuardJob)
+			if guardJob == nil || mappingValue(guardJob, "uses") != nil {
+				continue
+			}
+			if !jobInvokesClassify(guardJob) {
+				c.emit(QueueRuleClassify, req.Workflow, req.GuardJob,
+					"the guard job never calls "+intent.ProgramName+" "+intent.CommandClassify.String()+" during merge-queue policy validation. Call "+intent.CommandClassify.String()+" in jobs."+req.GuardJob+" to tell the release PR apart instead of comparing its head branch, so the "+intent.ErrProtectedPath.String()+" exception follows the one classifier")
+			}
 		}
 	}
 }
@@ -362,10 +375,17 @@ func branchLiterals(s string) []string {
 
 func invokesClassify(doc *yaml.Node) bool {
 	for _, jobName := range jobNames(doc) {
-		for _, step := range stepsOf(jobNode(doc, jobName)) {
-			if classifyInvocation.MatchString(stepRunText(step)) {
-				return true
-			}
+		if jobInvokesClassify(jobNode(doc, jobName)) {
+			return true
+		}
+	}
+	return false
+}
+
+func jobInvokesClassify(job *yaml.Node) bool {
+	for _, step := range stepsOf(job) {
+		if classifyInvocation.MatchString(stepRunText(step)) {
+			return true
 		}
 	}
 	return false

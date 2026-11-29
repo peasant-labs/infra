@@ -1,0 +1,12 @@
+# Single-aggregator queue policy: exactly one required context (merge-gate)
+# that needs and strictly enforces title-guard inside the same workflow.
+queue:
+  required:
+    - { context: merge-gate, workflow: ci.yml, job: merge-gate, aggregator: true, guard_job: title-guard }
+  release_job:
+    workflow: release-batch.yml
+    job: release
+    pre_tag_steps: [{id: verify-config, check: config}, {id: verify-workflows, check: workflows}]
+  bot_jobs:
+    - { workflow: cut-release.yml, job: cut, kind: cut-release }
+    - { workflow: nix-vendor-hash.yml, job: update, kind: vendor-hash }

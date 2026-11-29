@@ -317,6 +317,54 @@ required_names:
   - reject-bot-push-create-in-release-job
   - reject-bot-push-create-literal-output
   - reject-bot-push-create-step-needs-result
+  - accept-single-aggregator
+  - accept-single-aggregator-bracket-result
+  - accept-single-aggregator-unconditional-check-title
+  - reject-single-aggregator-guard-missing-in-policy
+  - reject-single-aggregator-guard-job-missing
+  - reject-single-aggregator-guard-no-check-title
+  - reject-single-aggregator-guard-no-classify
+  - reject-single-aggregator-guard-detached
+  - reject-single-aggregator-guard-reusable-workflow
+  - reject-single-aggregator-guard-job-if
+  - reject-single-aggregator-guard-upstream-if
+  - reject-single-aggregator-guard-check-title-step-if
+  - reject-single-aggregator-guard-no-edited
+  - reject-single-aggregator-guard-event-action
+  - reject-single-aggregator-guard-event-name-run
+  - reject-single-aggregator-enforce-step-if
+  - reject-single-aggregator-guard-continue-on-error
+  - reject-single-aggregator-guard-step-continue-on-error
+  - reject-single-aggregator-gate-continue-on-error
+  - reject-single-aggregator-enforce-step-continue-on-error
+  - reject-single-aggregator-allows-skipped-or
+  - reject-single-aggregator-allows-skipped-not-failure
+  - reject-single-aggregator-allows-skipped-quoted-ne
+  - reject-single-aggregator-env-fallback-success
+  - reject-single-aggregator-needs-only-no-check
+  - reject-single-aggregator-checks-other-job
+  - reject-single-aggregator-or-true
+  - reject-single-aggregator-custom-shell
+  - reject-single-aggregator-not-first-step
+  - reject-single-aggregator-bash-env
+  - reject-single-aggregator-param-default
+  - reject-single-aggregator-duplicate-env
+  - reject-single-aggregator-guard-concurrency-cancel
+  - accept-single-aggregator-check-title-stdin-file
+  - reject-single-aggregator-guard-check-title-empty-if
+  - reject-single-aggregator-guard-check-title-empty-expr-if
+  - reject-single-aggregator-guard-check-title-or-true
+  - reject-single-aggregator-guard-check-title-conditional
+  - reject-single-aggregator-guard-check-title-cmd-subst
+  - reject-single-aggregator-guard-check-title-second-command
+  - reject-single-aggregator-guard-check-title-shell-override
+  - reject-single-aggregator-guard-check-title-expression
+  - reject-single-aggregator-guard-upstream-cycle
+  - reject-single-aggregator-guard-upstream-missing
+  - reject-single-aggregator-enforce-first-step-uses
+  - reject-pretag-freeze-stdin-redirect
+  - reject-pretag-freeze-bare-stdin-redirect
+  - reject-pretag-freeze-stdout-redirect
 cases:
   - name: accept-release-protected-writes
     input:
@@ -3572,3 +3620,614 @@ cases:
     classification: must-fail
     provenance: *create_lease_p
     mutation: {description: "Read needs.fix.result in the create push step's if condition."}
+  - name: accept-single-aggregator
+    input: { overlay: accept-single-aggregator }
+    expected: { rule: title-guard-no-early-success, want_contains: [] }
+    sibling: ""
+    classification: must-pass
+    provenance: &single_agg_p { source: requirement, ref: "single required merge-gate enforcing title-guard in the same workflow" }
+    mutation: { description: "One required aggregator context with guard_job: title-guard enforced as its first unconditional step." }
+
+  - name: accept-single-aggregator-bracket-result
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "          TITLE_GUARD_RESULT: ${{ needs.title-guard.result }}\n        run: test \"${TITLE_GUARD_RESULT}\" = \"success\"", new: "          TITLE_GUARD_RESULT: ${{ needs['title-guard'].result }}\n        run: test \"success\" = \"${TITLE_GUARD_RESULT}\"" }
+    expected: { rule: title-guard-no-early-success, want_contains: [] }
+    sibling: ""
+    classification: must-pass
+    provenance: *single_agg_p
+    mutation: { description: "Use bracket result lookup and reversed operand order in the guard enforcement step." }
+
+  - name: accept-single-aggregator-unconditional-check-title
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "      - name: Check title\n        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n", new: "      - name: Check title\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: [] }
+    sibling: ""
+    classification: must-pass
+    provenance: *single_agg_p
+    mutation: { description: "Run release-intent check-title with no step-level if inside the gated guard job." }
+
+  - name: reject-single-aggregator-guard-missing-in-policy
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: .github/release-queue.policy.yml, old: ", guard_job: title-guard", new: "" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["no guard entry"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Drop guard_job from the sole required aggregator entry so no title guard is declared." }
+
+  - name: reject-single-aggregator-guard-job-missing
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: .github/release-queue.policy.yml, old: "guard_job: title-guard", new: "guard_job: missing-guard" }
+        - { file: workflows/ci.yml, old: "needs: [title-guard, lib]", new: "needs: [missing-guard, lib]" }
+        - { file: workflows/ci.yml, old: "TITLE_GUARD_RESULT: ${{ needs.title-guard.result }}", new: "TITLE_GUARD_RESULT: ${{ needs.missing-guard.result }}" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["jobs.missing-guard", "is missing"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Name a guard_job that does not exist in the aggregator workflow." }
+
+  - name: reject-single-aggregator-guard-no-check-title
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - file: workflows/ci.yml
+          old: |
+            - name: Check title
+                    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+                    env:
+                      PR_BASE: ${{ github.event.pull_request.base.sha }}
+                      PR_HEAD: ${{ github.event.pull_request.head.sha }}
+                      PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+                      PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+                    run: release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}"
+          new: |
+            - name: Check title
+                    run: echo skip
+    expected: { rule: title-guard-no-early-success, want_contains: ["never calls release-intent check-title"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Replace check-title with a no-op inside the gated guard job." }
+
+  - name: reject-single-aggregator-guard-no-classify
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "      - id: kind\n        run: release-intent classify --author ${{ github.event.pull_request.user.login }} --head-branch ${{ github.event.pull_request.head.ref }} --rev ${{ github.sha }}\n", new: "" }
+        - { file: workflows/ci.yml, old: "        run: make lib\n", new: "        run: |\n          release-intent classify --author a --head-branch b --rev c\n          make lib\n" }
+    expected: { rule: bot-branch-via-classify, want_contains: ["never calls release-intent classify"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Move classify out of the gated guard job into another job in the same workflow." }
+
+  - name: reject-single-aggregator-guard-detached
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "needs: [title-guard, lib]", new: "needs: [lib]" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not need guard job"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Detach the guard job from the aggregator's needs list." }
+
+  - name: reject-single-aggregator-guard-reusable-workflow
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - file: workflows/ci.yml
+          old: |
+            title-guard:
+                needs: determine-runner
+                runs-on: ubuntu-latest
+                permissions:
+                  contents: read
+                steps:
+                  - uses: actions/checkout@v5
+                    with:
+                      fetch-depth: 0
+                      persist-credentials: false
+                  - uses: actions/checkout@v5
+                    with:
+                      repository: peasant-labs/infra
+                      ref: 71e687cef7eede9a63659be98ce9adac3c563398
+                      path: infra-tool
+                      persist-credentials: false
+                  - uses: actions/setup-go@v6
+                    with:
+                      go-version-file: infra-tool/tools/release/go.mod
+                  - name: Build release-intent
+                    working-directory: infra-tool
+                    run: |
+                      go build -o "$RUNNER_TEMP/release-intent" ./tools/release/cmd/release-intent
+                      echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+                  - id: kind
+                    run: release-intent classify --author ${{ github.event.pull_request.user.login }} --head-branch ${{ github.event.pull_request.head.ref }} --rev ${{ github.sha }}
+                  - id: group
+                    if: github.event_name == 'merge_group'
+                    run: release-intent group-pr --ref ${{ github.ref }}
+                  - name: Check title
+                    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+                    env:
+                      PR_BASE: ${{ github.event.pull_request.base.sha }}
+                      PR_HEAD: ${{ github.event.pull_request.head.sha }}
+                      PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+                      PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+                    run: release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}"
+          new: |
+            title-guard:
+                uses: ./.github/workflows/title-guard.yml
+                permissions:
+                  contents: read
+    expected: { rule: title-guard-no-early-success, want_contains: ["reusable workflow"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Hide the gated guard job behind a reusable workflow call." }
+
+  - name: reject-single-aggregator-guard-job-if
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "  title-guard:\n    needs: determine-runner\n", new: "  title-guard:\n    if: vars.RUN_GUARD == 'true'\n    needs: determine-runner\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["guard job has a job-level if"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Gate the title-guard job on a job-level if so it can be skipped." }
+
+  - name: reject-single-aggregator-guard-upstream-if
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "  determine-runner:\n    runs-on: ubuntu-latest\n", new: "  determine-runner:\n    if: vars.RUN_POOL == 'true'\n    runs-on: ubuntu-latest\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["depends on jobs.determine-runner", "job-level if"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Add a job-level if to an upstream job that title-guard needs so skipping it skips title-guard." }
+
+  - name: reject-single-aggregator-guard-check-title-step-if
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "      - name: Check title\n        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n", new: "      - name: Check title\n        if: github.event_name == 'merge_group'\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["check-title step has a step-level if"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Skip check-title on pull_request events inside the gated guard job." }
+
+  - name: reject-single-aggregator-guard-no-edited
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "types: [opened, edited, synchronize, reopened]", new: "types: [opened, synchronize, reopened]" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["names types without edited"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Drop edited from the combined workflow's pull_request trigger types." }
+
+  - name: reject-single-aggregator-guard-event-action
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "        run: make lib\n", new: "        if: github.event.action != 'edited'\n        run: make lib\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["github.event.action"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Read github.event.action in the combined workflow so body edits can bypass checks." }
+
+  - name: reject-single-aggregator-guard-event-name-run
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "      - id: kind\n", new: "      - id: kind\n        env:\n          EVENT: ${{ github.event_name }}\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["tests github.event_name in a step env in jobs.title-guard"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Pass github.event_name into the gated guard job's step env." }
+
+  - name: reject-single-aggregator-enforce-step-if
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "      - name: Require title-guard\n", new: "      - name: Require title-guard\n        if: github.event_name == 'merge_group'\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["guard-enforcement step has a step-level if"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Gate the aggregator's guard-enforcement step on a step-level if." }
+
+  - name: reject-single-aggregator-guard-continue-on-error
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "  title-guard:\n    needs: determine-runner\n", new: "  title-guard:\n    needs: determine-runner\n    continue-on-error: ${{ fromJSON('true') }}\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["guard job sets continue-on-error"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Make the gated guard job optional with continue-on-error." }
+
+  - name: reject-single-aggregator-guard-step-continue-on-error
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "      - name: Check title\n", new: "      - name: Check title\n        continue-on-error: false\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["sets continue-on-error"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Set continue-on-error on a step inside the gated guard job." }
+
+  - name: reject-single-aggregator-gate-continue-on-error
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "  merge-gate:\n    if: always()\n", new: "  merge-gate:\n    if: always()\n    continue-on-error: ${{ fromJSON('true') }}\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["aggregator job sets continue-on-error"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Set continue-on-error on the aggregator job itself." }
+
+  - name: reject-single-aggregator-enforce-step-continue-on-error
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "      - name: Require title-guard\n", new: "      - name: Require title-guard\n        continue-on-error: false\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["guard-enforcement step sets continue-on-error"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Set continue-on-error on the aggregator's guard-enforcement step." }
+
+  - name: reject-single-aggregator-allows-skipped-or
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "run: test \"${TITLE_GUARD_RESULT}\" = \"success\"", new: "run: test \"${TITLE_GUARD_RESULT}\" = \"success\" || test \"${TITLE_GUARD_RESULT}\" = \"skipped\"" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not run one guard-enforcement command"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Treat a skipped guard job as passing with a shell || clause." }
+
+  - name: reject-single-aggregator-allows-skipped-not-failure
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "run: test \"${TITLE_GUARD_RESULT}\" = \"success\"", new: "run: test \"${TITLE_GUARD_RESULT}\" != \"failure\"" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not run one guard-enforcement command"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Check != failure instead of = success so skipped or cancelled guard results pass." }
+
+  - name: reject-single-aggregator-allows-skipped-quoted-ne
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "run: test \"${TITLE_GUARD_RESULT}\" = \"success\"", new: "run: test \"${TITLE_GUARD_RESULT}\" \"!=\" \"failure\"" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not check that guard job"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Quote != to pass tokenization while still treating skipped or cancelled guard results as passing." }
+
+  - name: reject-single-aggregator-env-fallback-success
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "TITLE_GUARD_RESULT: ${{ needs.title-guard.result }}", new: "TITLE_GUARD_RESULT: ${{ needs.title-guard.result || 'success' }}" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["instead of ${{ needs.title-guard.result }}"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Default the guard result expression to success in env." }
+
+  - name: reject-single-aggregator-needs-only-no-check
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - file: workflows/ci.yml
+          old: |
+            - name: Require title-guard
+                    env:
+                      TITLE_GUARD_RESULT: ${{ needs.title-guard.result }}
+                    run: test "${TITLE_GUARD_RESULT}" = "success"
+                  - name: Require lib
+                    env:
+                      EVENT: ${{ github.event_name }}
+                      LIB_RESULT: ${{ needs.lib.result }}
+                    run: test "${LIB_RESULT}" = "success"
+          new: |
+            - run: echo gate
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not check that guard job"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Keep the needs edge on the if: always() aggregator without checking title-guard's result." }
+
+  - name: reject-single-aggregator-checks-other-job
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "TITLE_GUARD_RESULT: ${{ needs.title-guard.result }}", new: "TITLE_GUARD_RESULT: ${{ needs.lib.result }}" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["instead of ${{ needs.title-guard.result }}"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Compare another job's result instead of the guard job's result." }
+
+  - name: reject-single-aggregator-or-true
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "run: test \"${TITLE_GUARD_RESULT}\" = \"success\"", new: "run: test \"${TITLE_GUARD_RESULT}\" = \"success\" || true" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not run one guard-enforcement command"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Mask a failing guard result check with || true." }
+
+  - name: reject-single-aggregator-custom-shell
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "      - name: Require title-guard\n", new: "      - name: Require title-guard\n        shell: bash {0}\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not run one guard-enforcement command", "instead of the runner's default bash"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Override the shell on the guard-enforcement step." }
+
+  - name: reject-single-aggregator-not-first-step
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - file: workflows/ci.yml
+          old: |
+            - name: Require title-guard
+                    env:
+                      TITLE_GUARD_RESULT: ${{ needs.title-guard.result }}
+                    run: test "${TITLE_GUARD_RESULT}" = "success"
+                  - name: Require lib
+                    env:
+                      EVENT: ${{ github.event_name }}
+                      LIB_RESULT: ${{ needs.lib.result }}
+                    run: test "${LIB_RESULT}" = "success"
+          new: |
+            - name: Require lib
+                    env:
+                      EVENT: ${{ github.event_name }}
+                      LIB_RESULT: ${{ needs.lib.result }}
+                    run: test "${LIB_RESULT}" = "success"
+                  - name: Require title-guard
+                    env:
+                      TITLE_GUARD_RESULT: ${{ needs.title-guard.result }}
+                    run: test "${TITLE_GUARD_RESULT}" = "success"
+    expected: { rule: title-guard-no-early-success, want_contains: ["instead of ${{ needs.title-guard.result }}"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Place an arbitrary step before the guard-enforcement step where it could poison GITHUB_ENV." }
+
+  - name: reject-single-aggregator-bash-env
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "          TITLE_GUARD_RESULT: ${{ needs.title-guard.result }}\n", new: "          BASH_ENV: /tmp/override.sh\n          TITLE_GUARD_RESULT: ${{ needs.title-guard.result }}\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["runs with env \"BASH_ENV\""] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Inject BASH_ENV into the guard-enforcement step so bash initialization can override test." }
+
+  - name: reject-single-aggregator-param-default
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "run: test \"${TITLE_GUARD_RESULT}\" = \"success\"", new: "run: test \"${TITLE_GUARD_RESULT:-success}\" = \"success\"" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not run one guard-enforcement command"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Default an empty guard result parameter to success inside the bash expansion." }
+
+  - name: reject-single-aggregator-duplicate-env
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "          TITLE_GUARD_RESULT: ${{ needs.title-guard.result }}\n", new: "          TITLE_GUARD_RESULT: success\n          TITLE_GUARD_RESULT: ${{ needs.title-guard.result }}\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["sets env \"TITLE_GUARD_RESULT\" more than once"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Declare the guard result env key twice in the enforcement step mapping." }
+
+  - name: reject-single-aggregator-guard-concurrency-cancel
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "  title-guard:\n    needs: determine-runner\n", new: "  title-guard:\n    needs: determine-runner\n    concurrency:\n      group: title-guard-${{ github.ref }}\n      cancel-in-progress: true\n" }
+    expected: { rule: required-workflows-concurrency-per-ref, want_contains: ["jobs.title-guard concurrency sets cancel-in-progress true"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Cancel in-progress merge-group runs on the gated title-guard job." }
+
+  - name: accept-single-aggregator-check-title-stdin-file
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: 'run: release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}"', new: 'run: release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}" < "${RUNNER_TEMP}/pr-title.txt"' }
+    expected: { rule: title-guard-no-early-success, want_contains: [] }
+    sibling: ""
+    classification: must-pass
+    provenance: *single_agg_p
+    mutation: { description: "Feed the PR title to check-title from a file via one plain '<' stdin redirection." }
+
+  - name: reject-single-aggregator-guard-check-title-empty-if
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "      - name: Check title\n        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n", new: "      - name: Check title\n        if: \"\"\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["check-title step has a step-level if"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Set an explicit empty string if on the check-title step, which GitHub evaluates as falsy and skips." }
+
+  - name: reject-single-aggregator-guard-check-title-empty-expr-if
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "      - name: Check title\n        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n", new: "      - name: Check title\n        if: ${{ }}\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["check-title step has a step-level if"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Set an empty GitHub expression if on the check-title step, which GitHub evaluates as falsy and skips." }
+
+  - name: reject-single-aggregator-guard-check-title-or-true
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: 'run: release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}"', new: 'run: release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}" || true' }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not run one check-title command"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Mask a failing check-title exit code with || true." }
+
+  - name: reject-single-aggregator-guard-check-title-conditional
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: 'run: release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}"', new: 'run: if false; then release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}"; fi' }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not run one check-title command"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Wrap check-title in a shell conditional that skips it and exits zero." }
+
+  - name: reject-single-aggregator-guard-check-title-cmd-subst
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: 'run: release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}"', new: 'run: echo "$(release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}")"' }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not run one check-title command"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Run check-title inside a command substitution whose non-zero exit is masked by echo." }
+
+  - name: reject-single-aggregator-guard-check-title-second-command
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: '        run: release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}"', new: "        run: |\n          release-intent check-title --base \"${PR_BASE}\" --head \"${PR_HEAD}\" --author \"${PR_AUTHOR}\" --head-branch \"${PR_BRANCH}\"\n          echo ok" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not run one check-title command", "more than one line"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Follow check-title with a second command in the same run block." }
+
+  - name: reject-single-aggregator-guard-check-title-shell-override
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "      - name: Check title\n", new: "      - name: Check title\n        shell: sh\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not run one check-title command", "instead of the runner's default bash"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Override the shell on the check-title step so a custom shell decides its exit behavior." }
+
+  - name: reject-single-aggregator-guard-check-title-expression
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: 'run: release-intent check-title --base "${PR_BASE}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}"', new: 'run: release-intent check-title --base "${{ github.event.pull_request.base.sha }}" --head "${PR_HEAD}" --author "${PR_AUTHOR}" --head-branch "${PR_BRANCH}"' }
+    expected: { rule: title-guard-no-early-success, want_contains: ["does not run one check-title command", "interpolates a GitHub expression"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Interpolate a GitHub expression directly in the check-title run line instead of passing it via env." }
+
+  - name: reject-single-aggregator-guard-upstream-cycle
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "  determine-runner:\n    runs-on: ubuntu-latest\n", new: "  determine-runner:\n    needs: title-guard\n    runs-on: ubuntu-latest\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["circular needs dependency through jobs.title-guard"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Introduce a needs cycle between title-guard and its upstream determine-runner job." }
+
+  - name: reject-single-aggregator-guard-upstream-missing
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "  title-guard:\n    needs: determine-runner\n", new: "  title-guard:\n    needs: [determine-runner, nonexistent-prep]\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["depends on missing job \"nonexistent-prep\""] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Make title-guard depend on an upstream job that does not exist in the workflow." }
+
+  - name: reject-single-aggregator-enforce-first-step-uses
+    input:
+      overlay: accept-single-aggregator
+      edits:
+        - { file: workflows/ci.yml, old: "      - name: Require title-guard\n", new: "      - uses: actions/checkout@v5\n        with:\n          persist-credentials: false\n      - name: Require title-guard\n" }
+    expected: { rule: title-guard-no-early-success, want_contains: ["uses an action instead of enforcing guard job"] }
+    sibling: accept-single-aggregator
+    classification: must-fail
+    provenance: *single_agg_p
+    mutation: { description: "Put a uses: action step ahead of the guard-enforcement step in the aggregator job." }
+
+  - name: reject-pretag-freeze-stdin-redirect
+    input:
+      overlay: accept-pretag-checks
+      edits: [{file: workflows/release-batch.yml, old: "nix develop -c schema-gen freeze --check", new: "nix develop -c schema-gen freeze --check < input.txt"}]
+    expected: {rule: release-actions-gated, want_contains: ["does not run exactly one command", "\"<\" outside quotes"]}
+    sibling: accept-pretag-checks
+    classification: must-fail
+    provenance: *pretag_provenance
+    mutation: {description: "Attach a plain '<' stdin redirect to a nix-wrapped pre-tag freeze check."}
+
+  - name: reject-pretag-freeze-bare-stdin-redirect
+    input:
+      overlay: accept-pretag-checks
+      edits: [{file: workflows/release-batch.yml, old: "nix develop -c schema-gen freeze --check", new: "schema-gen freeze --check < input.txt"}]
+    expected: {rule: release-actions-gated, want_contains: ["does not run exactly one command", "\"<\" outside quotes"]}
+    sibling: accept-pretag-checks
+    classification: must-fail
+    provenance: *pretag_provenance
+    mutation: {description: "Attach a plain '<' stdin redirect to a bare pre-tag freeze check."}
+
+  - name: reject-pretag-freeze-stdout-redirect
+    input:
+      overlay: accept-pretag-checks
+      edits: [{file: workflows/release-batch.yml, old: "nix develop -c schema-gen freeze --check", new: "nix develop -c schema-gen freeze --check > out.txt"}]
+    expected: {rule: release-actions-gated, want_contains: ["instead of its declared check"]}
+    sibling: accept-pretag-checks
+    classification: must-fail
+    provenance: *pretag_provenance
+    mutation: {description: "Attach a stdout redirect to a pre-tag freeze check."}

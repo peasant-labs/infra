@@ -283,17 +283,23 @@ SHA and build `./tools/release/cmd/release-intent`; they never import it.
   ruleset that lets only the releaser App create release tags is the operator
   step, and it covers every releasing repository including fairtrade.
 - **A no-`continue-on-error` clause refuses the key, not a value.** The
-  title-guard job and its steps, every step `release-actions-gated` gates, the
+  title-guard job and its steps (and, when `guard_job` is set, the inline guard
+  job and its steps, the aggregator job, and the aggregator's guard-enforcement
+  step), every step `release-actions-gated` gates, the
   tag-verify job, and the tag path (the ancestry check, the tag push and the
   release job), plus a comment job and its comment steps and every step of the
   release-assets publisher, refuse the `continue-on-error` key whatever its
-  value. GitHub
+  value. When `guard_job` is set on an aggregator, neither `guard_job` nor any
+  transitive upstream `needs` job of `guard_job` may carry a job-level `if`,
+  and an unconditional `check-title` step requires the `if` key to be absent
+  (explicit empty `if: ""` or `if: ${{ }}` is refused). GitHub
   evaluates the key as a value, and the documented
   `continue-on-error: ${{ fromJSON('true') }}` form makes a failed check or
   job report success, so a literal comparison would be a bypass.
 - **Read a run step that must be exactly one command through
   `singleCommand`** (`credential_command.go`). The credential templates, the
-  plumbing templates, the pre-tag checks and the tag-verify job all use it. Do
+  plumbing templates, the pre-tag checks, the tag-verify job, and the gated
+  guard's `check-title` and aggregator guard-enforcement steps all use it. Do
   not add another way to read a run block for a step whose exit status or
   effect the policy depends on.
 - **Pre-tag policy entries are `{id, check}` mappings.** The check is one of

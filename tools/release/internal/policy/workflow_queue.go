@@ -6,6 +6,7 @@ import (
 
 	"github.com/peasant-labs/infra/tools/release/internal/closedset"
 	"github.com/peasant-labs/infra/tools/release/internal/intent"
+	regexp "github.com/wasilibs/go-re2"
 	"gopkg.in/yaml.v3"
 )
 
@@ -224,14 +225,21 @@ type Diagnostic struct {
 // name the ruleset requires, the workflow file that reports it, and the job
 // inside that file. Aggregator marks the job that always reports so a
 // docs-only change is never stuck in the queue; Guard marks the title-guard
-// job that must run the full check on every event with no early exit.
+// job that must run the full check on every event with no early exit;
+// GuardJob names the title-guard job inside an aggregator's workflow when a
+// repository exposes a single required merge-gate instead of a separate
+// title-guard context.
 type RequiredContext struct {
 	Context    string `yaml:"context"`
 	Workflow   string `yaml:"workflow"`
 	Job        string `yaml:"job"`
 	Aggregator bool   `yaml:"aggregator"`
 	Guard      bool   `yaml:"guard"`
+	GuardJob   string `yaml:"guard_job"`
 }
+
+// guardJobIDPattern matches one literal GitHub Actions job id.
+var guardJobIDPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
 // ReleaseJobRule locates the release job: the workflow file and job that carry
 // out the one action the planner prints, and the ordered pre-tag step ids the
@@ -376,6 +384,20 @@ func validateQueueSection(path string, queue QueueSection) error {
 		}
 		if seen[req.Context] {
 			return fmt.Errorf("%s declares context %q twice during merge-queue policy validation. Each required context must appear once so the printed list compares exactly with the queue ruleset", where, req.Context)
+		}
+		if req.Guard && req.Aggregator {
+			return fmt.Errorf("%s (context %q) sets both aggregator and guard during merge-queue policy validation. An aggregator job carries if: always() while a guard job carries no job-level if; set guard_job on the aggregator instead", where, req.Context)
+		}
+		if req.GuardJob != "" {
+			if !req.Aggregator {
+				return fmt.Errorf("%s (context %q) sets guard_job %q without aggregator: true during merge-queue policy validation. Set aggregator: true on the entry that gates the guard job, or declare the guard job as its own required entry with guard: true", where, req.Context, req.GuardJob)
+			}
+			if !guardJobIDPattern.MatchString(req.GuardJob) {
+				return fmt.Errorf("%s (context %q) has an invalid guard_job %q during merge-queue policy validation. Name one literal job id in %s", where, req.Context, req.GuardJob, req.Workflow)
+			}
+			if req.GuardJob == req.Job {
+				return fmt.Errorf("%s (context %q) names itself (%q) as guard_job during merge-queue policy validation. The aggregator carries if: always() and cannot be its own guard job; name the separate title-guard job it needs and enforces", where, req.Context, req.GuardJob)
+			}
 		}
 		seen[req.Context] = true
 	}
