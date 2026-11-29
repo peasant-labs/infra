@@ -43,6 +43,10 @@ case "$cmd" in
     rm -f "$state_dir/$unit" "$state_dir/$unit.enter"
     ;;
   show)
+    if [ -f "$state_dir/$unit.showfail" ]; then
+      echo "dbus error" >&2
+      exit 1
+    fi
     if [ -f "$state_dir/$unit.enter" ]; then
       cat "$state_dir/$unit.enter"
     fi
@@ -298,6 +302,7 @@ type wedgedFixtureCase struct {
 	UnitState       string                `yaml:"unitState"`
 	UnitAge         string                `yaml:"unitAge"`
 	RawTimestamp    string                `yaml:"rawTimestamp"`
+	ShowFail        bool                  `yaml:"showFail"`
 	Runners         []wedgedFixtureRunner `yaml:"runners"`
 	RunnersErr      bool                  `yaml:"runnersErr"`
 	WantState       string                `yaml:"wantState"`
@@ -348,7 +353,7 @@ func TestListWedgedSlots(t *testing.T) {
 				t.Fatalf("parse bootGrace: %v", err)
 			}
 			enterTS := tc.RawTimestamp
-			if enterTS == "" {
+			if enterTS == "" && !tc.ShowFail {
 				unitAge, err := time.ParseDuration(tc.UnitAge)
 				if err != nil {
 					t.Fatalf("parse unitAge: %v", err)
@@ -390,9 +395,16 @@ func TestListWedgedSlots(t *testing.T) {
 					t.Fatalf("write unit state: %v", err)
 				}
 			}
-			enterFile := filepath.Join(filepath.Dir(systemctl), "state", d.unit("runner-vm-1")+".enter")
-			if err := os.WriteFile(enterFile, []byte(enterTS+"\n"), 0o644); err != nil {
-				t.Fatalf("write enter timestamp: %v", err)
+			if tc.ShowFail {
+				failFile := filepath.Join(filepath.Dir(systemctl), "state", d.unit("runner-vm-1")+".showfail")
+				if err := os.WriteFile(failFile, []byte("1"), 0o644); err != nil {
+					t.Fatalf("write showfail: %v", err)
+				}
+			} else {
+				enterFile := filepath.Join(filepath.Dir(systemctl), "state", d.unit("runner-vm-1")+".enter")
+				if err := os.WriteFile(enterFile, []byte(enterTS+"\n"), 0o644); err != nil {
+					t.Fatalf("write enter timestamp: %v", err)
+				}
 			}
 
 			instances, err := d.List(ctx)

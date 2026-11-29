@@ -9,3 +9,7 @@ requiredNames:
   - registration for another slot prefix does not keep slot healthy
   - unparseable timestamp keeps slot busy
   - registration lookup failure keeps slot busy
+  - systemctl show failing keeps slot busy
+  - n/a timestamp keeps slot busy
+  - future timestamp keeps slot busy
+  - bootGrace 0 on old unit keeps slot busy

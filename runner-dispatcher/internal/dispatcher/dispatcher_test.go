@@ -3,14 +3,19 @@ package dispatcher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/peasant-labs/infra/runner-dispatcher/internal/heartbeat"
 	"github.com/peasant-labs/infra/runner-dispatcher/internal/vm"
 	"github.com/peasant-labs/infra/runner-dispatcher/internal/vm/dryrun"
+	"github.com/peasant-labs/infra/runner-dispatcher/internal/vm/systemdvm"
 )
 
 // scriptedSession serves a fixed message list, then returns nextErr.
@@ -418,30 +423,124 @@ func TestKilledVMIsReplacedInTheFreedSlot(t *testing.T) {
 	}
 }
 
-// Reproduces the 2026-11-19 stall: one slot is active in systemd past the boot
-// grace with no online/busy GitHub registration (reported by the driver as
-// StateExited), assigned=1 running=0, and capacity is free. One Step must
-// reclaim the wedged slot and boot a replacement in the same cycle.
+type fakeRunnerLister struct {
+	runners []systemdvm.Runner
+}
+
+func (f *fakeRunnerLister) ListRunners(context.Context) ([]systemdvm.Runner, error) {
+	return f.runners, nil
+}
+
+// Reproduces the 2026-11-19 stall end to end through the real systemdvm.Driver:
+// runner-vm-4 is active past the boot grace (13h old) with only an offline
+// GitHub registration (runner-vm-4-e7446e75), assigned=1 running=0, and
+// capacity is free. One Step must stop runner-vm-4 and start a replacement.
 func TestStepReclaimsWedgedSlotAndBootsReplacement(t *testing.T) {
 	ctx := context.Background()
-	driver := dryrun.New()
-	if _, err := driver.Boot(ctx, vm.BootSpec{Name: "vm-1"}); err != nil {
-		t.Fatalf("boot: %v", err)
-	}
-	driver.SetState("vm-1", vm.StateExited)
+	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 
-	d, jit := newTestDispatcher(t, &scriptedSession{}, driver)
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatalf("mkdir state: %v", err)
+	}
+	systemctl := filepath.Join(dir, "systemctl")
+	script := `#!/bin/sh
+set -eu
+state_dir="$(dirname "$0")/state"
+mkdir -p "$state_dir"
+cmd="$1"
+eval "unit=\${$#}"
+echo "$cmd $unit" >> "$state_dir/calls.log"
+case "$cmd" in
+  start)
+    : > "$state_dir/$unit"
+    ;;
+  try-restart)
+    touch "$state_dir/$unit"
+    ;;
+  stop)
+    rm -f "$state_dir/$unit" "$state_dir/$unit.enter"
+    ;;
+  is-active)
+    if [ -f "$state_dir/$unit" ]; then
+      echo active
+    else
+      echo inactive
+      exit 3
+    fi
+    ;;
+  show)
+    if [ -f "$state_dir/$unit.enter" ]; then
+      cat "$state_dir/$unit.enter"
+    fi
+    ;;
+  *)
+    echo "unknown command $cmd" >&2
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(systemctl, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake systemctl: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "microvm@runner-vm-4.service"), nil, 0o644); err != nil {
+		t.Fatalf("seed active unit: %v", err)
+	}
+	enterTS := fmt.Sprintf("@%d\n", now.Add(-13*time.Hour).Unix())
+	if err := os.WriteFile(filepath.Join(stateDir, "microvm@runner-vm-4.service.enter"), []byte(enterTS), 0o644); err != nil {
+		t.Fatalf("seed enter timestamp: %v", err)
+	}
+
+	driver, err := systemdvm.New(systemdvm.Config{
+		Slots:     []string{"runner-vm-1", "runner-vm-2", "runner-vm-3", "runner-vm-4"},
+		JITDir:    t.TempDir(),
+		Systemctl: systemctl,
+		BootGrace: 10 * time.Minute,
+		Runners: &fakeRunnerLister{
+			runners: []systemdvm.Runner{
+				{Name: "runner-vm-4-e7446e75", Status: "offline", Busy: false},
+			},
+		},
+		Now:    func() time.Time { return now },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("systemdvm.New: %v", err)
+	}
+
+	jit := &countingJIT{}
+	d := New(Config{
+		MaxCapacity: 4,
+		Class:       "default",
+		NamePrefix:  "runner-vm",
+		DrainPoll:   5 * time.Millisecond,
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}, &scriptedSession{}, jit, driver)
+
 	if err := d.Step(ctx, Statistics{AssignedJobs: 1, RunningJobs: 0}); err != nil {
 		t.Fatalf("Step: %v", err)
+	}
+
+	callsBytes, err := os.ReadFile(filepath.Join(stateDir, "calls.log"))
+	if err != nil {
+		t.Fatalf("read calls.log: %v", err)
+	}
+	calls := string(callsBytes)
+	if !strings.Contains(calls, "stop microvm@runner-vm-4.service") {
+		t.Fatalf("calls.log missing stop for wedged runner-vm-4:\n%s", calls)
+	}
+	if !strings.Contains(calls, "start microvm@runner-vm-1.service") {
+		t.Fatalf("calls.log missing start for replacement runner-vm-1:\n%s", calls)
+	}
+	if jit.mints != 1 || len(jit.names) != 1 || jit.names[0] != "runner-vm-1" {
+		t.Fatalf("jit mints=%d names=%v, want [runner-vm-1]", jit.mints, jit.names)
 	}
 	instances, err := driver.List(ctx)
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if jit.mints != 1 || len(jit.names) != 1 || jit.names[0] != "vm-2" {
-		t.Fatalf("jit mints=%d names=%v, want one replacement boot on vm-2", jit.mints, jit.names)
-	}
-	if len(instances) != 1 || instances[0].ID != "vm-2" {
-		t.Fatalf("instances = %+v, want [vm-2] after reclaiming wedged vm-1", instances)
+	if len(instances) != 1 || instances[0].ID != "runner-vm-1" || instances[0].State != vm.StateBusy {
+		t.Fatalf("instances = %+v, want [runner-vm-1=busy]", instances)
 	}
 }

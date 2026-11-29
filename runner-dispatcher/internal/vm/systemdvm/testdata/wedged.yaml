@@ -74,3 +74,32 @@
   wantState: busy
   wantRunnerCalls: 1
   wantWarnSubstr: list github runners failed
+
+- name: systemctl show failing keeps slot busy
+  bootGrace: 10m
+  showFail: true
+  runners: []
+  wantState: busy
+  wantRunnerCalls: 0
+  wantWarnSubstr: read unit age failed
+
+- name: n/a timestamp keeps slot busy
+  bootGrace: 10m
+  rawTimestamp: "n/a"
+  runners: []
+  wantState: busy
+  wantRunnerCalls: 0
+
+- name: future timestamp keeps slot busy
+  bootGrace: 10m
+  unitAge: -5m
+  runners: []
+  wantState: busy
+  wantRunnerCalls: 0
+
+- name: bootGrace 0 on old unit keeps slot busy
+  bootGrace: 0s
+  unitAge: 13h
+  runners: []
+  wantState: busy
+  wantRunnerCalls: 0
