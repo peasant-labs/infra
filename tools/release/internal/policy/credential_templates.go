@@ -28,6 +28,11 @@ const (
 	// expected_head output, scoped to updates with a non-empty expectation;
 	// bot job only.
 	TemplatePushOwnBranchLease CredentialTemplate = "push-own-branch-lease"
+	// TemplatePushOwnBranchCreate creates the job's own bot branch with an
+	// empty exact-lease expectation so Git refuses to overwrite an existing
+	// branch, guarded on one direct needed credential-free preparation job's
+	// declared bootstrap == 'true' output; bot job only.
+	TemplatePushOwnBranchCreate CredentialTemplate = "push-own-branch-create"
 	// TemplatePushReleaseTag pushes the planner's tag; release job only.
 	TemplatePushReleaseTag CredentialTemplate = "push-release-tag"
 	// TemplatePRCreate opens a PR from the job's own bot branch.
@@ -63,6 +68,7 @@ const (
 var AllCredentialTemplates = []CredentialTemplate{
 	TemplatePushOwnBranch,
 	TemplatePushOwnBranchLease,
+	TemplatePushOwnBranchCreate,
 	TemplatePushReleaseTag,
 	TemplatePRCreate,
 	TemplatePREdit,
@@ -97,6 +103,8 @@ func (t CredentialTemplate) Shape() string {
 		return `git [-c ` + gitCredentialHelper + `] push [--force-with-lease|--force] [--no-verify] origin <own bot branch | HEAD:<own bot branch>>`
 	case TemplatePushOwnBranchLease:
 		return `git [-c ` + gitCredentialHelper + `] push --force-with-lease="` + intent.BranchRefPrefix + `<own bot branch>:${` + TemplateEnvExpectedHead.String() + `}" origin ` + intent.BranchRefPrefix + `<own bot branch>:` + intent.BranchRefPrefix + `<own bot branch>`
+	case TemplatePushOwnBranchCreate:
+		return `git [-c ` + gitCredentialHelper + `] push --force-with-lease="` + intent.BranchRefPrefix + `<own bot branch>:" origin ` + intent.BranchRefPrefix + `<own bot branch>:` + intent.BranchRefPrefix + `<own bot branch>`
 	case TemplatePushReleaseTag:
 		return `git [-c ` + gitCredentialHelper + `] push origin "` + intent.TagRefPrefix + `${` + TemplateEnvTag.String() + `}:` + intent.TagRefPrefix + `${` + TemplateEnvTag.String() + `}"`
 	case TemplatePRCreate:
@@ -131,7 +139,7 @@ func templatesFor(class credentialJobClass) []CredentialTemplate {
 	case credentialJobRelease:
 		return []CredentialTemplate{TemplatePushOwnBranch, TemplatePushReleaseTag, TemplatePRCreate, TemplatePREdit, TemplatePRClose, TemplatePRMerge, TemplateQueueRead}
 	case credentialJobBot:
-		return []CredentialTemplate{TemplatePushOwnBranch, TemplatePushOwnBranchLease, TemplatePRCreate, TemplatePREdit, TemplatePRClose, TemplatePRMerge, TemplateQueueRead}
+		return []CredentialTemplate{TemplatePushOwnBranch, TemplatePushOwnBranchLease, TemplatePushOwnBranchCreate, TemplatePRCreate, TemplatePREdit, TemplatePRClose, TemplatePRMerge, TemplateQueueRead}
 	case credentialJobPublish:
 		return []CredentialTemplate{TemplateReleaseView, TemplateReleaseEdit, TemplateReleaseCreate, TemplateReleasePublish}
 	case credentialJobComment:
@@ -262,6 +270,7 @@ const (
 	endOfOptions           = "--"
 	bundleSuffix           = ".bundle"
 	expectedHeadOutputName = "expected_head"
+	bootstrapOutputName    = "bootstrap"
 	triggeringRefName      = "github.ref_name"
 	triggeringPRNumber     = "github.event.pull_request.number"
 )
@@ -299,6 +308,9 @@ func classifyTemplate(words []templateWord) (CredentialTemplate, bool) {
 		last := words[len(words)-1]
 		if strings.Contains(last.raw, intent.TagRefPrefix) {
 			return TemplatePushReleaseTag, true
+		}
+		if hasEmptyLeaseArg(words[i+1:]) {
+			return TemplatePushOwnBranchCreate, true
 		}
 		if hasLeaseValueArg(words[i+1:]) {
 			return TemplatePushOwnBranchLease, true
@@ -376,6 +388,8 @@ func matchTemplate(words []templateWord, s templateStep) (CredentialTemplate, st
 		why = s.matchPush(words, tmpl)
 	case TemplatePushOwnBranchLease:
 		why = s.matchPushLease(words)
+	case TemplatePushOwnBranchCreate:
+		why = s.matchPushCreate(words)
 	case TemplatePRCreate:
 		why = s.matchPRCreate(words[3:])
 	case TemplatePREdit:
@@ -594,6 +608,22 @@ func (s templateStep) matchPush(words []templateWord, tmpl CredentialTemplate) s
 	return s.ownBranchRefspec(operands[1])
 }
 
+// hasEmptyLeaseArg reports whether any word after `git push` is a literal
+// `--force-with-lease=<ref>:` with an empty expected value, routing create-only
+// pushes to TemplatePushOwnBranchCreate.
+func hasEmptyLeaseArg(words []templateWord) bool {
+	for _, w := range words {
+		if w.redirect {
+			continue
+		}
+		lit, isLit := w.literal()
+		if isLit && strings.HasPrefix(lit, gitFlagForceLease+"=") && strings.HasSuffix(lit, ":") {
+			return true
+		}
+	}
+	return false
+}
+
 // hasLeaseValueArg reports whether any word after `git push` begins with
 // `--force-with-lease=`, routing explicit lease pushes to the exact-lease
 // template while leaving bare `--force-with-lease` on TemplatePushOwnBranch.
@@ -624,16 +654,16 @@ func (s templateStep) ownBranchRefspec(w templateWord) string {
 	return "the refspec " + quote(spec) + " is not the job's own bot branch " + quote(s.branch)
 }
 
-// matchPushLease checks an exact-lease git push: optional fixed credential
-// helper, exactly one `--force-with-lease=refs/heads/<branch>:${EXPECTED_HEAD}`
-// flag (with no --force, --no-verify, bare --force-with-lease, or other option),
-// remote origin, and the explicit refspec `refs/heads/<branch>:refs/heads/<branch>`.
-// exactLeaseFault checks the workflow that supplies EXPECTED_HEAD.
-func (s templateStep) matchPushLease(words []templateWord) string {
+// parseExactLeasePush checks the common structure of an exact-lease or
+// create-only git push: optional fixed credential helper, exactly one
+// `--force-with-lease=...` flag (with no --force, --no-verify, bare
+// --force-with-lease, or other option), remote origin, and the explicit
+// refspec `refs/heads/<branch>:refs/heads/<branch>`.
+func (s templateStep) parseExactLeasePush(words []templateWord, tmpl CredentialTemplate) (templateWord, string, string) {
 	i := 1
 	if literalAt(words, 1) == gitConfigOption {
 		if why := s.credentialHelper(words[2]); why != "" {
-			return why
+			return templateWord{}, "", why
 		}
 		i = 3
 	}
@@ -643,44 +673,79 @@ func (s templateStep) matchPushLease(words []templateWord) string {
 	for ; i < len(words); i++ {
 		w := words[i]
 		if w.redirect {
-			return "the push redirects its output"
+			return templateWord{}, "", "the push redirects its output"
 		}
 		if len(w.parts) > 0 && w.parts[0].kind == partLiteral && strings.HasPrefix(w.parts[0].text, "-") {
 			if strings.HasPrefix(w.parts[0].text, gitFlagForceLease+"=") {
 				if lease != nil {
-					return "the push passes " + gitFlagForceLease + " twice"
+					return templateWord{}, "", "the push passes " + gitFlagForceLease + " twice"
 				}
 				leaseWord := w
 				lease = &leaseWord
 				continue
 			}
-			return "the push passes option " + quote(w.raw) + ", which the " + TemplatePushOwnBranchLease.String() + " template does not allow"
+			return templateWord{}, "", "the push passes option " + quote(w.raw) + ", which the " + tmpl.String() + " template does not allow"
 		}
 		operands = append(operands, w)
 	}
 	if lease == nil {
-		return "the push passes no exact " + gitFlagForceLease + " lease"
+		return templateWord{}, "", "the push passes no exact " + gitFlagForceLease + " lease"
 	}
 	if len(operands) != 2 {
-		return "the push names " + strconv.Itoa(len(operands)) + " operands, and the template takes exactly the remote and one refspec"
+		return templateWord{}, "", "the push names " + strconv.Itoa(len(operands)) + " operands, and the template takes exactly the remote and one refspec"
 	}
 	if lit, _ := operands[0].literal(); lit != gitRemote {
-		return "the push names remote " + quote(operands[0].raw) + ", and the template pushes only to " + gitRemote
+		return templateWord{}, "", "the push names remote " + quote(operands[0].raw) + ", and the template pushes only to " + gitRemote
 	}
 	spec, isLit := operands[1].literal()
 	if !isLit {
-		return "the refspec " + quote(operands[1].raw) + " expands, and the template takes the job's own bot branch as literal text"
+		return templateWord{}, "", "the refspec " + quote(operands[1].raw) + " expands, and the template takes the job's own bot branch as literal text"
 	}
 	branchRef := intent.BranchRef(s.branch).String()
 	wantSpec := branchRef + ":" + branchRef
 	if spec != wantSpec {
-		return "the refspec " + quote(spec) + " is not the job's own bot branch refspec " + quote(wantSpec)
+		return templateWord{}, "", "the refspec " + quote(spec) + " is not the job's own bot branch refspec " + quote(wantSpec)
+	}
+	return *lease, branchRef, ""
+}
+
+// matchPushLease checks an exact-lease git push: optional fixed credential
+// helper, exactly one `--force-with-lease=refs/heads/<branch>:${EXPECTED_HEAD}`
+// flag (with no --force, --no-verify, bare --force-with-lease, or other option),
+// remote origin, and the explicit refspec `refs/heads/<branch>:refs/heads/<branch>`.
+// exactLeaseFault checks the workflow that supplies EXPECTED_HEAD.
+func (s templateStep) matchPushLease(words []templateWord) string {
+	lease, branchRef, why := s.parseExactLeasePush(words, TemplatePushOwnBranchLease)
+	if why != "" {
+		return why
 	}
 	wantPrefix := gitFlagForceLease + "=" + branchRef + ":"
 	if len(lease.parts) != 2 ||
 		lease.parts[0].kind != partLiteral || lease.parts[0].text != wantPrefix ||
 		lease.parts[1].kind != partParam || lease.parts[1].text != TemplateEnvExpectedHead.String() {
 		return "the lease " + quote(lease.raw) + " is not \"" + wantPrefix + "${" + TemplateEnvExpectedHead.String() + "}\""
+	}
+	return ""
+}
+
+// matchPushCreate checks a create-only git push: optional fixed credential
+// helper, exactly one `--force-with-lease=refs/heads/<branch>:` flag (with no
+// --force, --no-verify, bare --force-with-lease, or other option), no
+// EXPECTED_HEAD in the step env, remote origin, and the explicit refspec
+// `refs/heads/<branch>:refs/heads/<branch>`. createLeaseFault checks the
+// workflow that proves branch absence via bootstrap == 'true'.
+func (s templateStep) matchPushCreate(words []templateWord) string {
+	branchRef := intent.BranchRef(s.branch).String()
+	if _, set := s.env[TemplateEnvExpectedHead.String()]; set {
+		return TemplateEnvExpectedHead.String() + " must not be set in the step env for " + TemplatePushOwnBranchCreate.String() + "; for an update push, the lease is not \"" + gitFlagForceLease + "=" + branchRef + ":${" + TemplateEnvExpectedHead.String() + "}\""
+	}
+	lease, _, why := s.parseExactLeasePush(words, TemplatePushOwnBranchCreate)
+	if why != "" {
+		return why
+	}
+	wantLease := gitFlagForceLease + "=" + branchRef + ":"
+	if lit, isLit := lease.literal(); !isLit || lit != wantLease {
+		return "the lease " + quote(lease.raw) + " is not \"" + wantLease + "\""
 	}
 	return ""
 }
@@ -715,15 +780,37 @@ func (s templateStep) expectedHeadOutput() (string, *yaml.Node, *yaml.Node, stri
 	return m[2], jobNode(s.doc, m[2]), prepStep, ""
 }
 
+// leaseFaultWording parameterizes the failure-masking messages shared between
+// TemplatePushOwnBranchLease (update path) and TemplatePushOwnBranchCreate
+// (create path).
+type leaseFaultWording struct {
+	pushKind     string
+	statusImpact string
+	resultImpact string
+}
+
+var (
+	exactLeaseWording = leaseFaultWording{
+		pushKind:     "a stale-lease push failure",
+		statusImpact: "so an empty " + TemplateEnvExpectedHead.String() + " from a skipped preparation job could be conflated with branch absence",
+		resultImpact: "so a skipped preparation job could supply an empty " + TemplateEnvExpectedHead.String(),
+	}
+	createLeaseWording = leaseFaultWording{
+		pushKind:     "a branch creation failure",
+		statusImpact: "so branch creation could run without a successful preparation job's " + bootstrapOutputName + " output",
+		resultImpact: "so branch creation could run without a successful preparation job's " + bootstrapOutputName + " output",
+	}
+)
+
 // leaseIfFault rejects job or step conditions that turn off GitHub's implicit
 // success() check or inspect a needed job's result, which could let a skipped
-// preparation job supply an empty EXPECTED_HEAD and look like branch absence.
-func leaseIfFault(scope, cond string) string {
+// preparation job bypass the lease or bootstrap guard.
+func leaseIfFault(scope, cond string, wording leaseFaultWording) string {
 	if fns := statusFunctionsIn(cond); len(fns) > 0 {
-		return scope + "'s if calls the status function " + fns[0].Call() + ", which turns off GitHub's implicit success() check, so an empty " + TemplateEnvExpectedHead.String() + " from a skipped preparation job could be conflated with branch absence"
+		return scope + "'s if calls the status function " + fns[0].Call() + ", which turns off GitHub's implicit success() check, " + wording.statusImpact
 	}
 	if needsResultRead.MatchString(cond) {
-		return scope + "'s if reads a needed job's result instead of relying on GitHub's implicit success() check, so a skipped preparation job could supply an empty " + TemplateEnvExpectedHead.String()
+		return scope + "'s if reads a needed job's result instead of relying on GitHub's implicit success() check, " + wording.resultImpact
 	}
 	return ""
 }

@@ -304,6 +304,19 @@ required_names:
   - reject-bot-push-exact-lease-contents-write-preparer
   - reject-bot-push-exact-lease-step-needs-result
   - reject-bot-push-exact-lease-prep-step-continue-on-error
+  - accept-bot-push-create-lease
+  - reject-bot-push-create-missing-guard
+  - reject-bot-push-create-guard-disjunction
+  - reject-bot-push-create-guard-status-bypass
+  - reject-bot-push-create-wrong-output-name
+  - reject-bot-push-create-undeclared-output
+  - reject-bot-push-create-contents-write-preparer
+  - reject-bot-push-create-step-continue-on-error
+  - reject-bot-push-create-prep-continue-on-error
+  - reject-bot-push-create-prep-step-continue-on-error
+  - reject-bot-push-create-in-release-job
+  - reject-bot-push-create-literal-output
+  - reject-bot-push-create-step-needs-result
 cases:
   - name: accept-release-protected-writes
     input:
@@ -3351,3 +3364,211 @@ cases:
     classification: must-fail
     provenance: *exact_lease_p
     mutation: {description: "Set continue-on-error on the preparation step that produces expected_head."}
+
+  - name: accept-bot-push-create-lease
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/nix-vendor-hash.yml
+          old: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n"
+          new: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    outputs:\n      bootstrap: ${{ steps.fix.outputs.bootstrap }}\n    steps:\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - id: fix\n        run: |\n          nix run .#update-vendor-hash\n"
+          new: "      - id: fix\n        run: |\n          echo \"bootstrap=true\" >> \"$GITHUB_OUTPUT\"\n          nix run .#update-vendor-hash\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force origin automation/vendor-hash\n"
+          new: "      - id: create\n        if: needs.fix.outputs.bootstrap == 'true'\n        env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/vendor-hash:\" origin refs/heads/automation/vendor-hash:refs/heads/automation/vendor-hash\n"
+    expected: {rule: credential-steps-run-one-template, want_contains: []}
+    sibling: ""
+    classification: must-pass
+    provenance: &create_lease_p {source: requirement, ref: "create-only empty lease bound to direct needed preparation bootstrap output"}
+    mutation: {description: "Create a missing bot branch with an empty lease guarded by needs.fix.outputs.bootstrap == 'true'."}
+
+  - name: reject-bot-push-create-missing-guard
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/nix-vendor-hash.yml
+          old: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n"
+          new: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    outputs:\n      bootstrap: ${{ steps.fix.outputs.bootstrap }}\n    steps:\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force origin automation/vendor-hash\n"
+          new: "      - id: create\n        env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/vendor-hash:\" origin refs/heads/automation/vendor-hash:refs/heads/automation/vendor-hash\n"
+    expected: {rule: credential-steps-run-one-template, want_contains: ["has no if guarding that needs.<prepare>.outputs.bootstrap == 'true'"]}
+    sibling: accept-bot-push-create-lease
+    classification: must-fail
+    provenance: *create_lease_p
+    mutation: {description: "Omit the mandatory bootstrap guard on the create push step."}
+
+  - name: reject-bot-push-create-guard-disjunction
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/nix-vendor-hash.yml
+          old: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n"
+          new: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    outputs:\n      bootstrap: ${{ steps.fix.outputs.bootstrap }}\n    steps:\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force origin automation/vendor-hash\n"
+          new: "      - id: create\n        if: needs.fix.outputs.bootstrap == 'true' || vars.FORCE_CREATE == 'true'\n        env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/vendor-hash:\" origin refs/heads/automation/vendor-hash:refs/heads/automation/vendor-hash\n"
+    expected: {rule: credential-steps-run-one-template, want_contains: ["its if holds a disjunction"]}
+    sibling: accept-bot-push-create-lease
+    classification: must-fail
+    provenance: *create_lease_p
+    mutation: {description: "Combine the bootstrap guard with || so another condition could run branch creation."}
+
+  - name: reject-bot-push-create-guard-status-bypass
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/nix-vendor-hash.yml
+          old: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n"
+          new: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    outputs:\n      bootstrap: ${{ steps.fix.outputs.bootstrap }}\n    steps:\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force origin automation/vendor-hash\n"
+          new: "      - id: create\n        if: always() && needs.fix.outputs.bootstrap == 'true'\n        env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/vendor-hash:\" origin refs/heads/automation/vendor-hash:refs/heads/automation/vendor-hash\n"
+    expected: {rule: credential-steps-run-one-template, want_contains: ["the step's if calls the status function always()", "branch creation could run without a successful preparation job's bootstrap output"]}
+    sibling: accept-bot-push-create-lease
+    classification: must-fail
+    provenance: *create_lease_p
+    mutation: {description: "Add always() to the create push step's if."}
+
+  - name: reject-bot-push-create-wrong-output-name
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/nix-vendor-hash.yml
+          old: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n"
+          new: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    outputs:\n      expected_head: ${{ steps.fix.outputs.expected_head }}\n    steps:\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force origin automation/vendor-hash\n"
+          new: "      - id: create\n        if: needs.fix.outputs.expected_head == 'true'\n        env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/vendor-hash:\" origin refs/heads/automation/vendor-hash:refs/heads/automation/vendor-hash\n"
+    expected: {rule: credential-steps-run-one-template, want_contains: ["its if does not require needs.<prepare>.outputs.bootstrap == 'true' as a top-level conjunct"]}
+    sibling: accept-bot-push-create-lease
+    classification: must-fail
+    provenance: *create_lease_p
+    mutation: {description: "Guard the create push step on a non-bootstrap output name."}
+
+  - name: reject-bot-push-create-undeclared-output
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force origin automation/vendor-hash\n"
+          new: "      - id: create\n        if: needs.fix.outputs.bootstrap == 'true'\n        env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/vendor-hash:\" origin refs/heads/automation/vendor-hash:refs/heads/automation/vendor-hash\n"
+    expected: {rule: credential-steps-run-one-template, want_contains: ["reads jobs.fix's bootstrap output, which is not declared on jobs.fix from one of its own step outputs"]}
+    sibling: accept-bot-push-create-lease
+    classification: must-fail
+    provenance: *create_lease_p
+    mutation: {description: "Guard the create push on a preparation job that does not declare outputs.bootstrap."}
+
+  - name: reject-bot-push-create-contents-write-preparer
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/nix-vendor-hash.yml
+          old: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n"
+          new: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write\n    outputs:\n      bootstrap: ${{ steps.fix.outputs.bootstrap }}\n    steps:\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force origin automation/vendor-hash\n"
+          new: "      - id: create\n        if: needs.fix.outputs.bootstrap == 'true'\n        env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/vendor-hash:\" origin refs/heads/automation/vendor-hash:refs/heads/automation/vendor-hash\n"
+    expected: {rule: credential-steps-run-one-template, also: [default-token-read-only], want_contains: ["which may hold a credential; the preparation job must be credential-free"]}
+    sibling: accept-bot-push-create-lease
+    classification: must-fail
+    provenance: *create_lease_p
+    mutation: {description: "Grant contents: write to the preparation job that produces bootstrap."}
+
+  - name: reject-bot-push-create-step-continue-on-error
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/nix-vendor-hash.yml
+          old: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n"
+          new: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    outputs:\n      bootstrap: ${{ steps.fix.outputs.bootstrap }}\n    steps:\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force origin automation/vendor-hash\n"
+          new: "      - id: create\n        continue-on-error: true\n        if: needs.fix.outputs.bootstrap == 'true'\n        env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/vendor-hash:\" origin refs/heads/automation/vendor-hash:refs/heads/automation/vendor-hash\n"
+    expected: {rule: credential-steps-run-one-template, want_contains: ["the step sets continue-on-error, which could mask a branch creation failure"]}
+    sibling: accept-bot-push-create-lease
+    classification: must-fail
+    provenance: *create_lease_p
+    mutation: {description: "Set continue-on-error on the create push step."}
+
+  - name: reject-bot-push-create-prep-continue-on-error
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/nix-vendor-hash.yml
+          old: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n"
+          new: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    continue-on-error: true\n    permissions:\n      contents: read\n    outputs:\n      bootstrap: ${{ steps.fix.outputs.bootstrap }}\n    steps:\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force origin automation/vendor-hash\n"
+          new: "      - id: create\n        if: needs.fix.outputs.bootstrap == 'true'\n        env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/vendor-hash:\" origin refs/heads/automation/vendor-hash:refs/heads/automation/vendor-hash\n"
+    expected: {rule: credential-steps-run-one-template, want_contains: ["continue-on-error could let a failed preparation job supply an empty output"]}
+    sibling: accept-bot-push-create-lease
+    classification: must-fail
+    provenance: *create_lease_p
+    mutation: {description: "Set continue-on-error on the preparation job."}
+
+  - name: reject-bot-push-create-prep-step-continue-on-error
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/nix-vendor-hash.yml
+          old: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n"
+          new: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    outputs:\n      bootstrap: ${{ steps.fix.outputs.bootstrap }}\n    steps:\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - id: fix\n        run: |\n"
+          new: "      - id: fix\n        continue-on-error: true\n        run: |\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force origin automation/vendor-hash\n"
+          new: "      - id: create\n        if: needs.fix.outputs.bootstrap == 'true'\n        env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/vendor-hash:\" origin refs/heads/automation/vendor-hash:refs/heads/automation/vendor-hash\n"
+    expected: {rule: credential-steps-run-one-template, want_contains: ["continue-on-error could let a failed preparation job supply an empty output"]}
+    sibling: accept-bot-push-create-lease
+    classification: must-fail
+    provenance: *create_lease_p
+    mutation: {description: "Set continue-on-error on the preparation step that produces bootstrap."}
+
+  - name: reject-bot-push-create-in-release-job
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/release-batch.yml
+          old: "        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease origin automation/release\n"
+          new: "        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/release:\" origin refs/heads/automation/release:refs/heads/automation/release\n"
+    expected: {rule: credential-steps-run-one-template, want_contains: ["may not run the push-own-branch-create template"]}
+    sibling: accept-bot-push-create-lease
+    classification: must-fail
+    provenance: *create_lease_p
+    mutation: {description: "Run push-own-branch-create in the release job instead of a bot job."}
+
+  - name: reject-bot-push-create-literal-output
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/nix-vendor-hash.yml
+          old: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n"
+          new: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    outputs:\n      bootstrap: \"true\"\n    steps:\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force origin automation/vendor-hash\n"
+          new: "      - id: create\n        if: needs.fix.outputs.bootstrap == 'true'\n        env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/vendor-hash:\" origin refs/heads/automation/vendor-hash:refs/heads/automation/vendor-hash\n"
+    expected: {rule: credential-steps-run-one-template, want_contains: ["reads jobs.fix's bootstrap output, which is not declared on jobs.fix from one of its own step outputs"]}
+    sibling: accept-bot-push-create-lease
+    classification: must-fail
+    provenance: *create_lease_p
+    mutation: {description: "Declare bootstrap as a literal string rather than from one of the preparation job's own step outputs."}
+
+  - name: reject-bot-push-create-step-needs-result
+    input:
+      overlay: ""
+      edits:
+        - file: workflows/nix-vendor-hash.yml
+          old: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n"
+          new: "  fix:\n    if: github.ref == 'refs/heads/develop' && vars.RELEASE_BATCH_MODE == 'tag'\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    outputs:\n      bootstrap: ${{ steps.fix.outputs.bootstrap }}\n    steps:\n"
+        - file: workflows/nix-vendor-hash.yml
+          old: "      - env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force origin automation/vendor-hash\n"
+          new: "      - id: create\n        if: needs.fix.outputs.bootstrap == 'true' && needs.fix.result != 'failure'\n        env:\n          APP_TOKEN: ${{ steps.mint.outputs.token }}\n        run: |\n          git -c credential.helper='!f() { echo \"username=x-access-token\"; echo \"password=${APP_TOKEN}\"; }; f' push --force-with-lease=\"refs/heads/automation/vendor-hash:\" origin refs/heads/automation/vendor-hash:refs/heads/automation/vendor-hash\n"
+    expected: {rule: credential-steps-run-one-template, want_contains: ["the step's if reads a needed job's result", "branch creation could run without a successful preparation job's bootstrap output"]}
+    sibling: accept-bot-push-create-lease
+    classification: must-fail
+    provenance: *create_lease_p
+    mutation: {description: "Read needs.fix.result in the create push step's if condition."}
