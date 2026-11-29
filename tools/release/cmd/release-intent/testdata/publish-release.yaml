@@ -481,8 +481,7 @@ cases:
 # The writer's allow-list (permit), for repo peasant-labs/schema and tag
 # v0.58.0 against github.com. call is the allowed call, or "" for a refusal,
 # whose message must contain error_contains (the clause that fired). created
-# are this run's releases, confirmed those read back as drafts, own_assets
-# asset ids listed on this run's release 9001.
+# are this run's releases.
 permit_required_names:
   - list-releases
   - list-releases-page-two

@@ -256,8 +256,8 @@ type fakeAsset struct {
 }
 
 // fakeReleaseServer is a stateful GitHub for one repository: releases are
-// listed newest first and paged, and creates, uploads, updates and deletes
-// change the state. Every request is logged.
+// listed newest first and paged, and creates, uploads and updates change
+// the state. Every request is logged.
 type fakeReleaseServer struct {
 	mu       sync.Mutex
 	t        *testing.T
