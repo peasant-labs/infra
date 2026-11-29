@@ -20,6 +20,18 @@ import (
 	"github.com/peasant-labs/infra/runner-dispatcher/internal/vm"
 )
 
+// Runner is one GitHub Actions runner registration.
+type Runner struct {
+	Name   string
+	Status string
+	Busy   bool
+}
+
+// RunnerLister lists current runner registrations for the organization.
+type RunnerLister interface {
+	ListRunners(ctx context.Context) ([]Runner, error)
+}
+
 // Config describes the systemd unit slots backing the runner pool.
 type Config struct {
 	// Slots are the VM instance names, for example runner-vm-1.
@@ -39,7 +51,15 @@ type Config struct {
 	Systemctl string
 	// CommandTimeout bounds each systemctl invocation.
 	CommandTimeout time.Duration
-	Logger         *slog.Logger
+	// BootGrace is how long an active unit may run without an online or busy
+	// runner registration before List reports it as exited for reclamation.
+	// Zero disables wedged-slot detection.
+	BootGrace time.Duration
+	// Runners lists GitHub runner registrations; required when BootGrace > 0.
+	Runners RunnerLister
+	// Now is injected for tests; defaults to time.Now.
+	Now    func() time.Time
+	Logger *slog.Logger
 }
 
 // Driver controls VMs through their systemd units.
@@ -70,6 +90,15 @@ func New(cfg Config) (*Driver, error) {
 		// which takes tens of seconds and longer under load. A tighter bound
 		// aborts healthy boots and takes the dispatcher down with them.
 		cfg.CommandTimeout = 300 * time.Second
+	}
+	if cfg.BootGrace < 0 {
+		return nil, errors.New("systemdvm: boot grace must not be negative")
+	}
+	if cfg.BootGrace > 0 && cfg.Runners == nil {
+		return nil, errors.New("systemdvm: runner lister is required when boot grace is positive")
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -119,9 +148,11 @@ func (d *Driver) Boot(ctx context.Context, spec vm.BootSpec) (vm.Instance, error
 	return vm.Instance{ID: spec.Name, JobID: spec.JobID, State: vm.StateBusy}, nil
 }
 
-// List reports every slot whose unit is active or activating.
+// List reports every slot whose unit is active or activating. Slots active
+// longer than BootGrace with no online or busy runner registration are reported
+// as StateExited so the planner reclaims them.
 func (d *Driver) List(ctx context.Context) ([]vm.Instance, error) {
-	out := make([]vm.Instance, 0, len(d.cfg.Slots))
+	activeSlots := make([]string, 0, len(d.cfg.Slots))
 	for _, slot := range d.cfg.Slots {
 		state, err := d.activeState(ctx, d.unit(slot))
 		if err != nil {
@@ -129,8 +160,55 @@ func (d *Driver) List(ctx context.Context) ([]vm.Instance, error) {
 		}
 		switch state {
 		case "active", "activating", "reloading":
+			activeSlots = append(activeSlots, slot)
+		}
+	}
+	out := make([]vm.Instance, 0, len(activeSlots))
+	if len(activeSlots) == 0 || d.cfg.BootGrace <= 0 {
+		for _, slot := range activeSlots {
 			out = append(out, vm.Instance{ID: slot, State: vm.StateBusy})
 		}
+		return out, nil
+	}
+
+	ages := make(map[string]time.Duration, len(activeSlots))
+	needLookup := false
+	for _, slot := range activeSlots {
+		age := d.unitAge(ctx, slot, d.unit(slot))
+		ages[slot] = age
+		if age > d.cfg.BootGrace {
+			needLookup = true
+		}
+	}
+	if !needLookup {
+		for _, slot := range activeSlots {
+			out = append(out, vm.Instance{ID: slot, State: vm.StateBusy})
+		}
+		return out, nil
+	}
+
+	runners, err := d.cfg.Runners.ListRunners(ctx)
+	if err != nil {
+		d.cfg.Logger.Warn("list github runners failed; skipping wedged-slot check", "err", err)
+		for _, slot := range activeSlots {
+			out = append(out, vm.Instance{ID: slot, State: vm.StateBusy})
+		}
+		return out, nil
+	}
+
+	for _, slot := range activeSlots {
+		age := ages[slot]
+		if age > d.cfg.BootGrace && !hasHealthyRegistration(slot, runners) {
+			d.cfg.Logger.Warn("reclaiming wedged runner slot",
+				"slot", slot,
+				"unit", d.unit(slot),
+				"age", age.Round(time.Second).String(),
+				"reason", "no online or busy runner registration after boot grace",
+			)
+			out = append(out, vm.Instance{ID: slot, State: vm.StateExited})
+			continue
+		}
+		out = append(out, vm.Instance{ID: slot, State: vm.StateBusy})
 	}
 	return out, nil
 }
@@ -185,4 +263,53 @@ func (d *Driver) run(ctx context.Context, args ...string) (string, error) {
 		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+func (d *Driver) unitAge(ctx context.Context, slot, unit string) time.Duration {
+	raw, err := d.run(ctx, "show", "-p", "ActiveEnterTimestamp", "--value", unit)
+	if err != nil {
+		d.cfg.Logger.Warn("read unit age failed; skipping wedged-slot check", "slot", slot, "unit", unit, "err", err)
+		return 0
+	}
+	raw = strings.TrimSpace(strings.TrimPrefix(raw, "ActiveEnterTimestamp="))
+	if raw == "" || raw == "n/a" {
+		return 0
+	}
+	enterTime, err := parseSystemdTimestamp(raw)
+	if err != nil {
+		d.cfg.Logger.Warn("parse unit age failed; skipping wedged-slot check", "slot", slot, "unit", unit, "timestamp", raw, "err", err)
+		return 0
+	}
+	age := d.cfg.Now().Sub(enterTime)
+	if age < 0 {
+		return 0
+	}
+	return age
+}
+
+func parseSystemdTimestamp(raw string) (time.Time, error) {
+	for _, layout := range []string{
+		"Mon 2006-01-02 15:04:05 MST",
+		"2006-01-02 15:04:05 MST",
+		time.RFC3339Nano,
+		time.RFC3339,
+	} {
+		if t, err := time.ParseInLocation(layout, raw, time.Local); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unrecognized systemd timestamp %q", raw)
+}
+
+func hasHealthyRegistration(slot string, runners []Runner) bool {
+	prefix := slot + "-"
+	for _, r := range runners {
+		if r.Name != slot && !strings.HasPrefix(r.Name, prefix) {
+			continue
+		}
+		if strings.EqualFold(r.Status, "online") || r.Busy {
+			return true
+		}
+	}
+	return false
 }

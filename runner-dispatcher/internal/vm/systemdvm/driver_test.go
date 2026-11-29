@@ -1,13 +1,18 @@
 package systemdvm
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/peasant-labs/infra/runner-dispatcher/internal/vm"
 )
@@ -23,7 +28,7 @@ set -eu
 state_dir="$(dirname "$0")/state"
 mkdir -p "$state_dir"
 cmd="$1"
-unit="$2"
+eval "unit=\${$#}"
 echo "$cmd $unit" >> "$state_dir/calls.log"
 case "$cmd" in
   start)
@@ -34,7 +39,12 @@ case "$cmd" in
     touch "$state_dir/$unit"
     ;;
   stop)
-    rm -f "$state_dir/$unit"
+    rm -f "$state_dir/$unit" "$state_dir/$unit.enter"
+    ;;
+  show)
+    if [ -f "$state_dir/$unit.enter" ]; then
+      cat "$state_dir/$unit.enter"
+    fi
     ;;
   is-active)
     # An empty state file is an active unit; a test writes another state
@@ -258,5 +268,196 @@ func TestFailedUnitFreesItsSlot(t *testing.T) {
 	}
 	if instances, _ := d.List(ctx); len(instances) != 1 || instances[0].State != vm.StateBusy {
 		t.Fatalf("instances after re-boot = %+v, want one busy slot", instances)
+	}
+}
+
+type fakeRunnerLister struct {
+	runners []Runner
+	err     error
+	calls   int
+}
+
+func (f *fakeRunnerLister) ListRunners(context.Context) ([]Runner, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.runners, nil
+}
+
+type wedgedFixtureRunner struct {
+	Name   string `yaml:"name"`
+	Status string `yaml:"status"`
+	Busy   bool   `yaml:"busy"`
+}
+
+type wedgedFixtureCase struct {
+	Name            string                `yaml:"name"`
+	BootGrace       string                `yaml:"bootGrace"`
+	UnitAge         string                `yaml:"unitAge"`
+	Runners         []wedgedFixtureRunner `yaml:"runners"`
+	RunnersErr      bool                  `yaml:"runnersErr"`
+	WantState       string                `yaml:"wantState"`
+	WantRunnerCalls int                   `yaml:"wantRunnerCalls"`
+	WantWarnSubstr  string                `yaml:"wantWarnSubstr"`
+}
+
+type wedgedManifest struct {
+	RequiredNames []string `yaml:"requiredNames"`
+}
+
+func loadWedgedFixtures(t *testing.T) []wedgedFixtureCase {
+	t.Helper()
+	data, err := os.ReadFile("testdata/wedged.yaml")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var cases []wedgedFixtureCase
+	if err := yaml.Unmarshal(data, &cases); err != nil {
+		t.Fatalf("parse fixture: %v", err)
+	}
+	mdata, err := os.ReadFile("testdata/wedged_manifest.yaml")
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	var m wedgedManifest
+	if err := yaml.Unmarshal(mdata, &m); err != nil {
+		t.Fatalf("parse manifest: %v", err)
+	}
+	seen := make(map[string]bool, len(cases))
+	for _, tc := range cases {
+		seen[tc.Name] = true
+	}
+	for _, req := range m.RequiredNames {
+		if !seen[req] {
+			t.Fatalf("required fixture case %q missing from wedged.yaml", req)
+		}
+	}
+	return cases
+}
+
+func TestListWedgedSlots(t *testing.T) {
+	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+	for _, tc := range loadWedgedFixtures(t) {
+		t.Run(tc.Name, func(t *testing.T) {
+			bootGrace, err := time.ParseDuration(tc.BootGrace)
+			if err != nil {
+				t.Fatalf("parse bootGrace: %v", err)
+			}
+			unitAge, err := time.ParseDuration(tc.UnitAge)
+			if err != nil {
+				t.Fatalf("parse unitAge: %v", err)
+			}
+
+			var runners []Runner
+			for _, fr := range tc.Runners {
+				runners = append(runners, Runner{Name: fr.Name, Status: fr.Status, Busy: fr.Busy})
+			}
+			lister := &fakeRunnerLister{runners: runners}
+			if tc.RunnersErr {
+				lister.err = errors.New("github api unreachable")
+			}
+
+			var logs bytes.Buffer
+			systemctl := fakeSystemctl(t)
+			d, err := New(Config{
+				Slots:     []string{"runner-vm-1"},
+				JITDir:    t.TempDir(),
+				Systemctl: systemctl,
+				BootGrace: bootGrace,
+				Runners:   lister,
+				Now:       func() time.Time { return now },
+				Logger:    slog.New(slog.NewTextHandler(&logs, nil)),
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			ctx := context.Background()
+			if _, err := d.Boot(ctx, vm.BootSpec{Name: "runner-vm-1", JITConfig: "jit"}); err != nil {
+				t.Fatalf("Boot: %v", err)
+			}
+			enterFile := filepath.Join(filepath.Dir(systemctl), "state", d.unit("runner-vm-1")+".enter")
+			enterTS := now.Add(-unitAge).In(time.Local).Format("Mon 2006-01-02 15:04:05 MST")
+			if err := os.WriteFile(enterFile, []byte(enterTS+"\n"), 0o644); err != nil {
+				t.Fatalf("write enter timestamp: %v", err)
+			}
+
+			instances, err := d.List(ctx)
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(instances) != 1 {
+				t.Fatalf("instances = %+v, want 1", instances)
+			}
+			if instances[0].State != vm.State(tc.WantState) {
+				t.Fatalf("state = %q, want %q", instances[0].State, tc.WantState)
+			}
+			if lister.calls != tc.WantRunnerCalls {
+				t.Fatalf("ListRunners calls = %d, want %d", lister.calls, tc.WantRunnerCalls)
+			}
+			if tc.WantWarnSubstr != "" && !strings.Contains(logs.String(), tc.WantWarnSubstr) {
+				t.Fatalf("logs = %q, want substring %q", logs.String(), tc.WantWarnSubstr)
+			}
+		})
+	}
+}
+
+func TestListWedgedSlotsCallsRunnersOncePerCycle(t *testing.T) {
+	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+	lister := &fakeRunnerLister{
+		runners: []Runner{{Name: "runner-vm-1-aaaa1111", Status: "online"}},
+	}
+	systemctl := fakeSystemctl(t)
+	d, err := New(Config{
+		Slots:     []string{"runner-vm-1", "runner-vm-2"},
+		JITDir:    t.TempDir(),
+		Systemctl: systemctl,
+		BootGrace: 10 * time.Minute,
+		Runners:   lister,
+		Now:       func() time.Time { return now },
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	for _, slot := range []string{"runner-vm-1", "runner-vm-2"} {
+		if _, err := d.Boot(ctx, vm.BootSpec{Name: slot, JITConfig: "jit"}); err != nil {
+			t.Fatalf("Boot %s: %v", slot, err)
+		}
+		enterFile := filepath.Join(filepath.Dir(systemctl), "state", d.unit(slot)+".enter")
+		enterTS := now.Add(-20 * time.Minute).In(time.Local).Format("Mon 2006-01-02 15:04:05 MST")
+		if err := os.WriteFile(enterFile, []byte(enterTS+"\n"), 0o644); err != nil {
+			t.Fatalf("write enter timestamp: %v", err)
+		}
+	}
+
+	instances, err := d.List(ctx)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if lister.calls != 1 {
+		t.Fatalf("ListRunners calls = %d, want 1", lister.calls)
+	}
+	if len(instances) != 2 || instances[0].State != vm.StateBusy || instances[1].State != vm.StateExited {
+		t.Fatalf("instances = %+v, want [runner-vm-1=busy, runner-vm-2=exited]", instances)
+	}
+}
+
+func TestNewRejectsInvalidBootGrace(t *testing.T) {
+	if _, err := New(Config{
+		Slots:     []string{"runner-vm-1"},
+		JITDir:    t.TempDir(),
+		BootGrace: -time.Second,
+	}); err == nil {
+		t.Fatal("expected error for negative BootGrace")
+	}
+	if _, err := New(Config{
+		Slots:     []string{"runner-vm-1"},
+		JITDir:    t.TempDir(),
+		BootGrace: 10 * time.Minute,
+	}); err == nil {
+		t.Fatal("expected error when BootGrace > 0 without Runners")
 	}
 }

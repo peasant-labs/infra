@@ -1,0 +1,8 @@
+# Required case names for wedged.yaml.
+requiredNames:
+  - young slot with no registration stays busy
+  - old slot with online registration stays busy
+  - old slot with busy registration stays busy
+  - old slot with stale offline and healthy online registration stays busy
+  - old slot with only offline registrations is reported exited
+  - registration lookup failure keeps slot busy

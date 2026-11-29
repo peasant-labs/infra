@@ -417,3 +417,31 @@ func TestKilledVMIsReplacedInTheFreedSlot(t *testing.T) {
 		t.Fatalf("after kill: mints=%d names=%v instances=%+v, want one replacement in vm-1", jit.mints, jit.names, instances)
 	}
 }
+
+// Reproduces the 2026-11-19 stall: one slot is active in systemd past the boot
+// grace with no online/busy GitHub registration (reported by the driver as
+// StateExited), assigned=1 running=0, and capacity is free. One Step must
+// reclaim the wedged slot and boot a replacement in the same cycle.
+func TestStepReclaimsWedgedSlotAndBootsReplacement(t *testing.T) {
+	ctx := context.Background()
+	driver := dryrun.New()
+	if _, err := driver.Boot(ctx, vm.BootSpec{Name: "vm-1"}); err != nil {
+		t.Fatalf("boot: %v", err)
+	}
+	driver.SetState("vm-1", vm.StateExited)
+
+	d, jit := newTestDispatcher(t, &scriptedSession{}, driver)
+	if err := d.Step(ctx, Statistics{AssignedJobs: 1, RunningJobs: 0}); err != nil {
+		t.Fatalf("Step: %v", err)
+	}
+	instances, err := driver.List(ctx)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if jit.mints != 1 || len(jit.names) != 1 || jit.names[0] != "vm-2" {
+		t.Fatalf("jit mints=%d names=%v, want one replacement boot on vm-2", jit.mints, jit.names)
+	}
+	if len(instances) != 1 || instances[0].ID != "vm-2" {
+		t.Fatalf("instances = %+v, want [vm-2] after reclaiming wedged vm-1", instances)
+	}
+}

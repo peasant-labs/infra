@@ -1,0 +1,50 @@
+# Cases for systemdvm.Driver.List wedged-slot detection.
+- name: young slot with no registration stays busy
+  bootGrace: 10m
+  unitAge: 2m
+  runners: []
+  wantState: busy
+  wantRunnerCalls: 0
+
+- name: old slot with online registration stays busy
+  bootGrace: 10m
+  unitAge: 15m
+  runners:
+    - { name: runner-vm-1-5cc095a6, status: online, busy: false }
+  wantState: busy
+  wantRunnerCalls: 1
+
+- name: old slot with busy registration stays busy
+  bootGrace: 10m
+  unitAge: 15m
+  runners:
+    - { name: runner-vm-1-5cc095a6, status: offline, busy: true }
+  wantState: busy
+  wantRunnerCalls: 1
+
+- name: old slot with stale offline and healthy online registration stays busy
+  bootGrace: 10m
+  unitAge: 15m
+  runners:
+    - { name: runner-vm-1-11111111, status: offline, busy: false }
+    - { name: runner-vm-1-22222222, status: online, busy: false }
+  wantState: busy
+  wantRunnerCalls: 1
+
+- name: old slot with only offline registrations is reported exited
+  bootGrace: 10m
+  unitAge: 15m
+  runners:
+    - { name: runner-vm-1-11111111, status: offline, busy: false }
+    - { name: runner-vm-10-99999999, status: online, busy: false }
+  wantState: exited
+  wantRunnerCalls: 1
+  wantWarnSubstr: no online or busy runner registration after boot grace
+
+- name: registration lookup failure keeps slot busy
+  bootGrace: 10m
+  unitAge: 15m
+  runnersErr: true
+  wantState: busy
+  wantRunnerCalls: 1
+  wantWarnSubstr: list github runners failed
