@@ -1,0 +1,6 @@
+# Required case names for runners.yaml.
+requiredNames:
+  - single page returns runners
+  - paginated response fetches all pages
+  - empty runners list
+  - api error fails closed
