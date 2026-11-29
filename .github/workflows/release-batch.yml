@@ -80,7 +80,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: peasant-labs/infra
-          ref: 61073c41e192cc9179e06c1a9e96362773928940
+          ref: 00772a9449a5c60a1a9e910f6f0d1873661c0c71
           path: infra-tool
           sparse-checkout: |
             tools/release
@@ -311,7 +311,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: peasant-labs/infra
-          ref: 61073c41e192cc9179e06c1a9e96362773928940
+          ref: 00772a9449a5c60a1a9e910f6f0d1873661c0c71
           path: infra-tool
           sparse-checkout: |
             tools/release

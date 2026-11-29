@@ -153,6 +153,7 @@ jobs:
       pull-requests: read
     outputs:
       push: ${{ steps.prepare.outputs.push }}
+      bootstrap: ${{ steps.prepare.outputs.bootstrap }}
       digest: ${{ steps.prepare.outputs.digest }}
       base_sha: ${{ steps.prepare.outputs.base_sha }}
       commit_sha: ${{ steps.prepare.outputs.commit_sha }}
@@ -194,20 +195,15 @@ jobs:
             echo "- digest: \`${{ steps.prepare.outputs.digest }}\`"
             echo "- base commit: \`${{ steps.prepare.outputs.base_sha }}\`"
             echo "- push required: \`${{ steps.prepare.outputs.push }}\`"
+            echo "- bootstrap create: \`${{ steps.prepare.outputs.bootstrap }}\`"
             echo "- candidate commit: \`${{ steps.prepare.outputs.commit_sha }}\`"
             echo "- known remote head: \`${{ steps.prepare.outputs.expected_head }}\`"
             echo "- open PR: \`${{ steps.prepare.outputs.pr_number }}\`"
-            if [ "${{ steps.prepare.outputs.push }}" = "true" ] && [ -z "${{ steps.prepare.outputs.expected_head }}" ]; then
-              echo "- status: \`bootstrap pending\` (remote branch \`automation/runner-image-digest\` does not exist; update-only slice does not create it)"
-            fi
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ steps.prepare.outputs.push }}" = "true" ] && [ -z "${{ steps.prepare.outputs.expected_head }}" ]; then
-            echo "::notice::Bootstrap pending: remote branch automation/runner-image-digest does not exist; skipping push and PR creation."
-          fi
 
   update-pr:
     needs: [prepare]
-    if: github.repository == 'peasant-labs/infra' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.ref == 'refs/heads/main' && needs.prepare.outputs.push == 'true' && needs.prepare.outputs.expected_head != ''
+    if: github.repository == 'peasant-labs/infra' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.ref == 'refs/heads/main' && needs.prepare.outputs.push == 'true' && (needs.prepare.outputs.expected_head != '' || needs.prepare.outputs.bootstrap == 'true')
     name: update runner-image digest PR
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -231,6 +227,7 @@ jobs:
 
       - name: Mint the releaser App token
         id: mint
+        if: github.repository == 'peasant-labs/infra' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.ref == 'refs/heads/main'
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1  # v3.2.0
         with:
           client-id: ${{ vars.PEASANT_RELEASER_CLIENT_ID }}
@@ -249,8 +246,16 @@ jobs:
         run: |
           git -c credential.helper='!f() { echo "username=x-access-token"; echo "password=${APP_TOKEN}"; }; f' push --force-with-lease="refs/heads/automation/runner-image-digest:${EXPECTED_HEAD}" origin refs/heads/automation/runner-image-digest:refs/heads/automation/runner-image-digest
 
+      - name: Create candidate branch with empty lease
+        id: create
+        if: needs.prepare.outputs.bootstrap == 'true'
+        env:
+          APP_TOKEN: ${{ steps.mint.outputs.token }}
+        run: |
+          git -c credential.helper='!f() { echo "username=x-access-token"; echo "password=${APP_TOKEN}"; }; f' push --force-with-lease="refs/heads/automation/runner-image-digest:" origin refs/heads/automation/runner-image-digest:refs/heads/automation/runner-image-digest
+
       - name: Open the runner-image digest PR
-        if: steps.push.outcome == 'success' && needs.prepare.outputs.push == 'true' && needs.prepare.outputs.expected_head != '' && needs.prepare.outputs.pr_number == '' && needs.prepare.outputs.title != '' && needs.prepare.outputs.body != ''
+        if: (steps.push.outcome == 'success' || steps.create.outcome == 'success') && needs.prepare.outputs.push == 'true' && needs.prepare.outputs.pr_number == '' && needs.prepare.outputs.title != '' && needs.prepare.outputs.body != ''
         env:
           GH_TOKEN: ${{ steps.mint.outputs.token }}
           TITLE: ${{ needs.prepare.outputs.title }}
