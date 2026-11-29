@@ -74,4 +74,4 @@ jobs:
 
       - name: Test runner digest bundle handoff without GitHub writes
         working-directory: .
-        run: bash scripts/test-prepare-runner-image-digest-pr.sh
+        run: RELEASE_INTENT="${RUNNER_TEMP}/release-intent" bash scripts/test-prepare-runner-image-digest-pr.sh
