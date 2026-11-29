@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -266,45 +267,45 @@ func (d *Driver) run(ctx context.Context, args ...string) (string, error) {
 }
 
 func (d *Driver) unitAge(ctx context.Context, slot, unit string) time.Duration {
-	raw, err := d.run(ctx, "show", "-p", "ActiveEnterTimestamp", "--value", unit)
+	raw, err := d.run(ctx, "show", "-p", "InactiveExitTimestamp", "--timestamp=unix", "--value", unit)
 	if err != nil {
 		d.cfg.Logger.Warn("read unit age failed; skipping wedged-slot check", "slot", slot, "unit", unit, "err", err)
 		return 0
 	}
-	raw = strings.TrimSpace(strings.TrimPrefix(raw, "ActiveEnterTimestamp="))
+	raw = strings.TrimSpace(strings.TrimPrefix(raw, "InactiveExitTimestamp="))
 	if raw == "" || raw == "n/a" {
 		return 0
 	}
-	enterTime, err := parseSystemdTimestamp(raw)
+	if !strings.HasPrefix(raw, "@") {
+		d.cfg.Logger.Warn("parse unit age failed; skipping wedged-slot check", "slot", slot, "unit", unit, "timestamp", raw)
+		return 0
+	}
+	secs, err := strconv.ParseInt(raw[1:], 10, 64)
 	if err != nil {
 		d.cfg.Logger.Warn("parse unit age failed; skipping wedged-slot check", "slot", slot, "unit", unit, "timestamp", raw, "err", err)
 		return 0
 	}
-	age := d.cfg.Now().Sub(enterTime)
+	if secs <= 0 {
+		return 0
+	}
+	age := d.cfg.Now().Sub(time.Unix(secs, 0))
 	if age < 0 {
 		return 0
 	}
 	return age
 }
 
-func parseSystemdTimestamp(raw string) (time.Time, error) {
-	for _, layout := range []string{
-		"Mon 2006-01-02 15:04:05 MST",
-		"2006-01-02 15:04:05 MST",
-		time.RFC3339Nano,
-		time.RFC3339,
-	} {
-		if t, err := time.ParseInLocation(layout, raw, time.Local); err == nil {
-			return t, nil
-		}
+func registrationMatchesSlot(name, slot string) bool {
+	if name == slot {
+		return true
 	}
-	return time.Time{}, fmt.Errorf("unrecognized systemd timestamp %q", raw)
+	idx := strings.LastIndex(name, "-")
+	return idx > 0 && name[:idx] == slot
 }
 
 func hasHealthyRegistration(slot string, runners []Runner) bool {
-	prefix := slot + "-"
 	for _, r := range runners {
-		if r.Name != slot && !strings.HasPrefix(r.Name, prefix) {
+		if !registrationMatchesSlot(r.Name, slot) {
 			continue
 		}
 		if strings.EqualFold(r.Status, "online") || r.Busy {

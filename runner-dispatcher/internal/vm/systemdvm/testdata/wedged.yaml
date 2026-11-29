@@ -36,10 +36,36 @@
   unitAge: 15m
   runners:
     - { name: runner-vm-1-11111111, status: offline, busy: false }
-    - { name: runner-vm-10-99999999, status: online, busy: false }
   wantState: exited
   wantRunnerCalls: 1
   wantWarnSubstr: no online or busy runner registration after boot grace
+
+- name: old activating unit with no registration is reported exited
+  bootGrace: 10m
+  unitState: activating
+  unitAge: 15m
+  runners: []
+  wantState: exited
+  wantRunnerCalls: 1
+  wantWarnSubstr: no online or busy runner registration after boot grace
+
+- name: registration for another slot prefix does not keep slot healthy
+  bootGrace: 10m
+  unitAge: 15m
+  runners:
+    - { name: runner-vm-10-x, status: online, busy: false }
+    - { name: runner-vm-1-extra-x, status: online, busy: false }
+  wantState: exited
+  wantRunnerCalls: 1
+  wantWarnSubstr: no online or busy runner registration after boot grace
+
+- name: unparseable timestamp keeps slot busy
+  bootGrace: 10m
+  rawTimestamp: "Sun 2026-11-29 12:55:01 MST"
+  runners: []
+  wantState: busy
+  wantRunnerCalls: 0
+  wantWarnSubstr: parse unit age failed
 
 - name: registration lookup failure keeps slot busy
   bootGrace: 10m

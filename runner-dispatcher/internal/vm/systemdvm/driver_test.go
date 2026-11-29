@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -294,7 +295,9 @@ type wedgedFixtureRunner struct {
 type wedgedFixtureCase struct {
 	Name            string                `yaml:"name"`
 	BootGrace       string                `yaml:"bootGrace"`
+	UnitState       string                `yaml:"unitState"`
 	UnitAge         string                `yaml:"unitAge"`
+	RawTimestamp    string                `yaml:"rawTimestamp"`
 	Runners         []wedgedFixtureRunner `yaml:"runners"`
 	RunnersErr      bool                  `yaml:"runnersErr"`
 	WantState       string                `yaml:"wantState"`
@@ -344,9 +347,13 @@ func TestListWedgedSlots(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse bootGrace: %v", err)
 			}
-			unitAge, err := time.ParseDuration(tc.UnitAge)
-			if err != nil {
-				t.Fatalf("parse unitAge: %v", err)
+			enterTS := tc.RawTimestamp
+			if enterTS == "" {
+				unitAge, err := time.ParseDuration(tc.UnitAge)
+				if err != nil {
+					t.Fatalf("parse unitAge: %v", err)
+				}
+				enterTS = fmt.Sprintf("@%d", now.Add(-unitAge).Unix())
 			}
 
 			var runners []Runner
@@ -377,8 +384,13 @@ func TestListWedgedSlots(t *testing.T) {
 			if _, err := d.Boot(ctx, vm.BootSpec{Name: "runner-vm-1", JITConfig: "jit"}); err != nil {
 				t.Fatalf("Boot: %v", err)
 			}
+			if tc.UnitState != "" {
+				stateFile := filepath.Join(filepath.Dir(systemctl), "state", d.unit("runner-vm-1"))
+				if err := os.WriteFile(stateFile, []byte(tc.UnitState), 0o644); err != nil {
+					t.Fatalf("write unit state: %v", err)
+				}
+			}
 			enterFile := filepath.Join(filepath.Dir(systemctl), "state", d.unit("runner-vm-1")+".enter")
-			enterTS := now.Add(-unitAge).In(time.Local).Format("Mon 2006-01-02 15:04:05 MST")
 			if err := os.WriteFile(enterFile, []byte(enterTS+"\n"), 0o644); err != nil {
 				t.Fatalf("write enter timestamp: %v", err)
 			}
@@ -427,7 +439,7 @@ func TestListWedgedSlotsCallsRunnersOncePerCycle(t *testing.T) {
 			t.Fatalf("Boot %s: %v", slot, err)
 		}
 		enterFile := filepath.Join(filepath.Dir(systemctl), "state", d.unit(slot)+".enter")
-		enterTS := now.Add(-20 * time.Minute).In(time.Local).Format("Mon 2006-01-02 15:04:05 MST")
+		enterTS := fmt.Sprintf("@%d", now.Add(-20*time.Minute).Unix())
 		if err := os.WriteFile(enterFile, []byte(enterTS+"\n"), 0o644); err != nil {
 			t.Fatalf("write enter timestamp: %v", err)
 		}
