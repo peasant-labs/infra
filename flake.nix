@@ -40,7 +40,7 @@
           version = "0.1.0";
           src = ./runner-dispatcher;
           subPackages = [ "cmd/runner-dispatcher" ];
-          vendorHash = "sha256-i9/m2v+5Fb2kzY3cUU9MwQKPZtoNz/9MYYQb7cNJ8qg=";
+          vendorHash = "sha256-4rt8aooWF1s3j49q34eWUQVHpY08PhHMSAJdJm9nPmQ=";
         };
         default = runner-dispatcher;
       });
