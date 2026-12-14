@@ -2,6 +2,23 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
 
+  // Test fixtures are not dependencies. The release tool's policy testdata
+  // holds byte-for-byte snapshots of consumer workflows at a recorded commit,
+  // and its tests fail when a snapshot no longer matches that commit, so a
+  // digest or action bump there can never pass. Setting ignorePaths replaces
+  // the list from config:recommended, so the preset's entries are kept here.
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/examples/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**",
+    "**/testdata/**"
+  ],
+
   // The runner image pins live in one Containerfile. Renovate tracks the pins
   // that have an upstream feed: the Ubuntu base digest (native dockerfile
   // manager), the actions/runner release, the Docker CLI static tarball, and
@@ -58,7 +75,14 @@
       // checklist (.terraform.lock.hcl regen), not an automated bump; the first
       // Renovate run opened two PRs against them before this rule existed.
       "description": "Terraform CLI and provider versions are exact pins, not drift to repair",
-      "matchManagers": ["terraform"],
+      "matchManagers": ["terraform", "terraform-version"],
+      "enabled": false
+    },
+    {
+      // The same CLI pin is repeated as the setup-terraform `terraform_version`
+      // input in the workflows, which the github-actions manager reads.
+      "description": "The Terraform CLI pin in workflow inputs moves only with the roots",
+      "matchPackageNames": ["hashicorp/terraform"],
       "enabled": false
     },
     {
