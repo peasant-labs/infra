@@ -19,8 +19,14 @@ deploys through belongs here rather than in a personal repository.
 ### Boundaries
 
 - Keep `village-production` and `pkgs-production` as separate Terraform roots,
-  HCP Terraform workspaces, credentials, GitHub environments, and concurrency
+  state databases and roles, credentials, GitHub environments, and concurrency
   groups.
+- Terraform state lives in the dedicated `terraform-state` Railway PostgreSQL
+  service, never in the application database `village-db`. Each root uses its
+  own database and login role (`village_production_state` / `village_terraform`
+  and `pkgs_production_state` / `pkgs_terraform`), supplied through the GitHub
+  environment secret `TF_STATE_DATABASE_URL` and read by the `pg` backend from
+  `PG_CONN_STR`.
 - Never commit Terraform state, plans, credentials, account IDs, zone IDs,
   signing material, R2 S3 keys, Railway variables, or Village transcript KEKs.
 - Never create secret-bearing R2 credentials through Terraform. Provider secret
