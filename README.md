@@ -16,6 +16,17 @@ input, or deploys through lives here.
 | Runner pool module | `modules/nixos/`, `flake.nix` | run your own pool by importing `nixosModules.default` |
 | Release tool | `tools/release/` | the `release-intent` CLI that plans and checks merge-queue releases in every repository |
 
+## Cloud control plane
+
+The Terraform roots under `stacks/` manage the production Cloudflare R2 buckets
+and the `pkgs.peasantlabs.org` package custom domain. State is stored in the
+dedicated Railway PostgreSQL service `terraform-state` with the `pg` backend;
+each root has its own database and login role, supplied by the
+`TF_STATE_DATABASE_URL` secret on its GitHub environment. The manual
+`.github/workflows/terraform-deploy.yml` workflow plans and applies each stack
+after its environment gate; it needs `CLOUDFLARE_API_TOKEN` as a secret and
+`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID` as variables.
+
 ## Running your own pool
 
 Add `infra` as a flake input and import the module. It configures the podman
